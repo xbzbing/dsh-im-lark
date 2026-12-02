@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
+import { truncate, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
@@ -168,6 +168,14 @@ test('发图片：读本机文件并交给栈；扩展名不对时拒绝', async
       tool.execute({ path: join(dir.path, 'a.txt') }, { signal: new AbortController().signal }),
       /只支持 png/,
     );
+
+    const huge = join(dir.path, 'huge.png');
+    await writeFile(huge, new Uint8Array([1]));
+    await truncate(huge, 10 * 1024 * 1024 + 1);
+    await assert.rejects(
+      tool.execute({ path: huge }, { signal: new AbortController().signal }),
+      /图片超过 10 MB/,
+    );
   });
 });
 
@@ -199,6 +207,14 @@ test('发文件：读本机文件并交给栈；空文件拒绝', async () => {
     await assert.rejects(
       tool.execute({ path: empty }, { signal: new AbortController().signal }),
       /不能发送空文件/,
+    );
+
+    const huge = join(dir.path, 'huge.bin');
+    await writeFile(huge, new Uint8Array([1]));
+    await truncate(huge, 30 * 1024 * 1024 + 1);
+    await assert.rejects(
+      tool.execute({ path: huge }, { signal: new AbortController().signal }),
+      /文件超过 30 MB/,
     );
   });
 });

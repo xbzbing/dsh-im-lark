@@ -8,7 +8,7 @@
  * 收件人固定是主人：与 `dsh-lark-send` 同一条安全边界，不提供 `to` 参数。
  */
 
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
 
 import { MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_IMAGE_BYTES } from '../shared/limits.ts';
@@ -55,7 +55,7 @@ export interface AgentToolDeps {
   tools?: readonly AgentToolName[];
 }
 
-/** 注册全部工具；返回的 disposer 逐个注销，面板切换设置时也安全。 */
+/** 注册允许的工具（省略 tools 时全量）；返回的 disposer 逐个注销。 */
 export function registerAgentTools(deps: AgentToolDeps): () => void {
   if (!deps.config.agentTools) return () => {};
 
@@ -71,7 +71,14 @@ export function registerAgentTools(deps: AgentToolDeps): () => void {
   ];
   const allowed = deps.tools === undefined ? null : new Set<string>(deps.tools);
   const tools = allowed === null ? all : all.filter((tool) => allowed.has(tool.name));
-  const disposers = tools.map((tool) => deps.registry.register(tool));
+  const disposers: Array<() => void> = [];
+  try {
+    for (const tool of tools) disposers.push(deps.registry.register(tool));
+  } catch (error) {
+    // 注册到一半失败时把已注册的撤掉，别把半个工具表留在宿主里。
+    for (const dispose of disposers.reverse()) dispose();
+    throw error;
+  }
   return () => {
     for (const dispose of disposers.reverse()) dispose();
   };
@@ -143,10 +150,7 @@ function sendImageTool(deps: AgentToolDeps): AgentToolDefinition {
       if (!['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(extension)) {
         throw new Error('只支持 png/jpg/jpeg/webp/gif 图片');
       }
-      const bytes = await readFile(path, { signal: exec.signal });
-      if (bytes.byteLength > MAX_UPLOAD_IMAGE_BYTES) {
-        throw new Error(`图片超过 ${Math.round(MAX_UPLOAD_IMAGE_BYTES / 1024 / 1024)} MB`);
-      }
+      const bytes = await readLocalFile(path, MAX_UPLOAD_IMAGE_BYTES, '图片', exec.signal);
       const stack = stackOf(deps);
       const result = await stack.sendOwnerImage({ bytes, fileName: basename(path) });
       if (!result.ok) throw new Error(result.error ?? '发送失败');
@@ -180,11 +184,7 @@ function sendFileTool(deps: AgentToolDeps): AgentToolDefinition {
     },
     async execute(args, exec) {
       const path = requireString(args, 'path');
-      const bytes = await readFile(path, { signal: exec.signal });
-      if (bytes.byteLength === 0) throw new Error('不能发送空文件');
-      if (bytes.byteLength > MAX_UPLOAD_FILE_BYTES) {
-        throw new Error(`文件超过 ${Math.round(MAX_UPLOAD_FILE_BYTES / 1024 / 1024)} MB`);
-      }
+      const bytes = await readLocalFile(path, MAX_UPLOAD_FILE_BYTES, '文件', exec.signal);
       const fileName = basename(path);
       const stack = stackOf(deps);
       const result = await stack.sendOwnerFile({ bytes, fileName });
@@ -418,6 +418,30 @@ function stackOf(deps: AgentToolDeps): LarkStack {
     throw new Error('飞书未就绪：先在插件面板配置 App ID / App Secret，并确认连接已启动');
   }
   return stack;
+}
+
+/**
+ * 读本机文件前先看元数据：模型可以传任意路径，不能先把几十 GB 的文件读进内存
+ * 再拒绝。读后仍复核字节数，覆盖 stat 与 read 之间文件被换掉的情况。
+ */
+async function readLocalFile(
+  path: string,
+  maxBytes: number,
+  label: string,
+  signal: AbortSignal,
+): Promise<Uint8Array> {
+  const info = await stat(path);
+  if (!info.isFile()) throw new Error(`${label}不是普通文件`);
+  if (info.size === 0) throw new Error(`不能发送空${label}`);
+  if (info.size > maxBytes) {
+    throw new Error(`${label}超过 ${Math.round(maxBytes / 1024 / 1024)} MB`);
+  }
+  const bytes = await readFile(path, { signal });
+  if (bytes.byteLength === 0) throw new Error(`不能发送空${label}`);
+  if (bytes.byteLength > maxBytes) {
+    throw new Error(`${label}超过 ${Math.round(maxBytes / 1024 / 1024)} MB`);
+  }
+  return bytes;
 }
 
 function requireString(args: unknown, key: string): string {

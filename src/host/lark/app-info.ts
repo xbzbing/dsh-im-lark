@@ -75,18 +75,22 @@ export function createSdkLarkAppInfoApi(input: { client: SdkAppInfoClientLike })
         }),
       );
       const app = objectOf(data.app);
-      const appId = typeof app?.app_id === 'string' && app.app_id !== '' ? app.app_id : undefined;
-      const scopes = Array.isArray(app?.scopes)
-        ? app.scopes
-            .map((item) => objectOf(item))
-            .filter((item): item is Record<string, unknown> => item !== undefined)
-            .map((item) => ({
-              scope: typeof item.scope === 'string' ? item.scope : '',
-              description: typeof item.description === 'string' ? item.description : '',
-              level: typeof item.level === 'number' ? item.level : 0,
-            }))
-            .filter((item) => item.scope !== '')
-        : [];
+      if (app === undefined) {
+        throw new LarkFailure({ kind: 'other', message: '获取应用信息: 响应缺少 app' });
+      }
+      const appId = typeof app.app_id === 'string' && app.app_id !== '' ? app.app_id : undefined;
+      if (!Array.isArray(app.scopes)) {
+        throw new LarkFailure({ kind: 'other', message: '获取应用信息: 响应缺少 scopes' });
+      }
+      const scopes = app.scopes
+        .map((item) => objectOf(item))
+        .filter((item): item is Record<string, unknown> => item !== undefined)
+        .map((item) => ({
+          scope: typeof item.scope === 'string' ? item.scope : '',
+          description: typeof item.description === 'string' ? item.description : '',
+          level: typeof item.level === 'number' ? item.level : 0,
+        }))
+        .filter((item) => item.scope !== '');
       return { ...(appId === undefined ? {} : { appId }), scopes };
     },
   };

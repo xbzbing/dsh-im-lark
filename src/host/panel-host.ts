@@ -19,6 +19,7 @@ import type { LocalConfigStore, NormalizedConfig } from './config.ts';
 import { errorDetail, injectOptional } from './host-context.ts';
 import type { ConnectionLike, PluginContext, PluginLogger, RpcResult } from './host-context.ts';
 import type { ReminderCenter } from './reminders.ts';
+import { AGENT_TOOL_NAMES } from './permissions.ts';
 import type { PermissionRegistry, PermissionState } from './permissions.ts';
 import type { LarkRuntime, RuntimeStatus } from './runtime.ts';
 import type { Workspaces } from './workspaces.ts';
@@ -132,6 +133,7 @@ export interface PanelSnapshot {
   permissions: {
     scopes: PermissionState['scopes'];
     tools: string[];
+    totalTools: number;
     checkedAt: number | null;
     error?: string;
   };
@@ -171,7 +173,10 @@ export function snapshotOf(deps: PanelDeps): PanelSnapshot {
     appId: status.appId,
     appIdTail: status.appIdTail,
     boundAt: status.boundAt,
-    permissions: deps.permissions.current,
+    permissions: {
+      ...deps.permissions.current,
+      totalTools: AGENT_TOOL_NAMES.length,
+    },
   };
 }
 
@@ -196,8 +201,8 @@ export async function handleEndpoint(deps: PanelDeps, endpoint: string, payload:
       const app: LarkCredentials = { appId, appSecret, domain };
       await deps.credentials.save(app);
       await deps.runtime.reloadCredentials();
-      // 绑定后立即读一次权限，面板不用等下一轮轮询才出现数量。
-      await deps.refreshPermissions?.();
+      // 权限读取由 runtime 的 onChange → sync 统一触发；这里不再 await 一次，
+      // 避免保存被权限接口阻塞，也避免同一次保存发两次 applications/me。
       return snapshotOf(deps);
     }
 

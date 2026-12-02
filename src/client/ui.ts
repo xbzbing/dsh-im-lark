@@ -61,3 +61,13 @@ export const IconRefresh: any = UI.IconRefreshOutlineRegular ?? (() => null);
 export const IconCheck: any = UI.IconCheckOutlineRegular ?? (() => null);
 /** 没有箭头就不画，比画一个空图标干净。 */
 export const IconChevronDown: any = UI.IconChevronDownOutlineRegular ?? null;
+
+/** 面板里的小状态胶囊；权限工具名与连接状态共用。 */
+export function Pill(props: { tone?: string; dot?: boolean; children?: unknown }) {
+  return h(
+    'span',
+    { className: 'lark-pill', 'data-tone': props.tone },
+    props.dot === true ? h('span', { className: 'lark-dot', 'aria-hidden': 'true' }) : null,
+    props.children,
+  );
+}

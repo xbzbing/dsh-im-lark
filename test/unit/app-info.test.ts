@@ -57,3 +57,22 @@ test('应用信息：业务错误码抛 LarkFailure；未装配时明确失败',
   await assert.rejects(api.getScopes(), (error: unknown) => error instanceof LarkFailure && error.code === 210508);
   await assert.rejects(unavailableAppInfoApi('测试未注入').getScopes(), /测试未注入/);
 });
+
+test('应用信息：缺少 app 或 scopes 时按失败处理，不伪装成空权限', async () => {
+  const make = (data: unknown) => createSdkLarkAppInfoApi({
+    client: {
+      application: {
+        v6: {
+          application: {
+            async get() {
+              return { code: 0, data };
+            },
+          },
+        },
+      },
+    },
+  });
+
+  await assert.rejects(make({}).getScopes(), /缺少 app/);
+  await assert.rejects(make({ app: { app_id: 'cli_test' } }).getScopes(), /缺少 scopes/);
+});

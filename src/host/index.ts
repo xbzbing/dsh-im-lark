@@ -13,8 +13,8 @@
  */
 
 import { LocalConfigStore, normalizePluginConfig } from './config.ts';
-import { registerAgentTools } from './agent-tools.ts';
 import type { ToolRegistryLike } from './agent-tools.ts';
+import { startAgentToolSync } from './agent-tool-sync.ts';
 import { probeCredentials } from './state/credentials.ts';
 import type { PluginConfig } from './config.ts';
 import { injectOptional, resolveLogger } from './host-context.ts';
@@ -79,7 +79,9 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
   /** 当前连接的整套对象；凭据变化时整套重建。 */
   let stack: LarkStack | null = null;
   /** 应用权限缓存：面板展示与工具注册共用。 */
-  const permissions = new PermissionRegistry();
+  const permissions = new PermissionRegistry((error) => {
+    logger.error?.('权限监听器失败', error instanceof Error ? error.message : String(error));
+  });
   let service: MySuperagentService | undefined;
   let coreHandle: BridgeHandle | undefined;
   let controller: StandaloneController | null = null;
@@ -434,32 +436,16 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
   injectOptional(ctx, 'tools', (scope) => {
     const registry = scope.tools as ToolRegistryLike | undefined;
     if (registry === undefined || typeof registry.register !== 'function') return;
-    let dispose: (() => void) | null = null;
-    let lastKey = '';
-    const syncTools = (): void => {
-      const names = permissions.current.tools;
-      const key = names.join(',');
-      if (key === lastKey) return;
-      dispose?.();
-      dispose = null;
-      lastKey = key;
-      dispose = registerAgentTools({
-        registry,
-        config: normalized,
-        getStack: () => stack,
-        owners,
-        docs: documents,
-        logger,
-        tools: names,
-      });
-    };
-    const unsubscribe = permissions.subscribe(syncTools);
-    syncTools();
-    scope.effect?.(() => () => {
-      unsubscribe();
-      dispose?.();
-      dispose = null;
-    }, 'dsh-im-lark: 模型工具');
+    const dispose = startAgentToolSync({
+      registry,
+      config: normalized,
+      getStack: () => stack,
+      owners,
+      docs: documents,
+      logger,
+      permissions,
+    });
+    scope.effect?.(() => dispose, 'dsh-im-lark: 模型工具');
   });
 
   try {

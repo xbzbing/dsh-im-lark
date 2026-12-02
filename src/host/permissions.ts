@@ -63,7 +63,10 @@ const TOOL_SCOPES: Readonly<Record<AgentToolName, readonly (readonly string[])[]
   lark_send_message: [['im:message:send_as_bot']],
   lark_send_image: [['im:message:send_as_bot'], ['im:resource']],
   lark_send_file: [['im:message:send_as_bot'], ['im:resource']],
-  lark_doc_read: [['docx:document:readonly', 'docx:document']],
+  lark_doc_read: [
+    ['docx:document:readonly', 'docx:document'],
+    ['wiki:node:read', 'wiki:wiki:readonly', 'wiki:wiki'],
+  ],
   lark_doc_create: [['docx:document', 'docx:document:create'], ['docx:document.block:convert']],
   lark_doc_append: [['docx:document:write_only', 'docx:document'], ['docx:document.block:convert']],
   lark_doc_update: [['docx:document:write_only', 'docx:document']],
@@ -108,7 +111,7 @@ export function describePermissionError(error: unknown): string {
     if (error.kind === 'rate-limited') return '接口触发频控，稍后重试';
     return error.message === '' ? '读取权限失败' : error.message;
   }
-  return error instanceof Error && error.message !== '' ? error.message : '读取权限失败';
+  return '读取权限失败';
 }
 
 /**
@@ -121,6 +124,11 @@ export class PermissionRegistry {
   #listeners = new Set<(state: PermissionState) => void>();
   #appId: string | null = null;
   #generation = 0;
+  readonly #onListenerError: ((error: unknown) => void) | undefined;
+
+  constructor(onListenerError?: (error: unknown) => void) {
+    this.#onListenerError = onListenerError;
+  }
 
   get current(): PermissionState {
     return this.#state;
@@ -147,9 +155,13 @@ export class PermissionRegistry {
       this.#set(INITIAL_PERMISSION_STATE);
     }
     const generation = ++this.#generation;
+    const previous = this.#state;
     try {
       const result = await api.getScopes();
       if (generation !== this.#generation) return this.#state;
+      if (result.appId !== undefined && result.appId !== appId) {
+        throw new LarkFailure({ kind: 'other', message: '应用信息与当前绑定不一致' });
+      }
       // 工具判定用完整 scope 列表；面板只保留本期相关的两类。
       const scopes = relevantPermissionScopes(result.scopes);
       const next: PermissionState = {
@@ -162,9 +174,11 @@ export class PermissionRegistry {
     } catch (error) {
       if (generation !== this.#generation) return this.#state;
       const next: PermissionState = {
-        scopes: [],
+        // 一次刷新失败不清掉上一次成功列表：面板继续展示旧快照并标错误，
+        // 工具仍退回全量，避免网络抖动让「已有权限」突然消失。
+        scopes: previous.scopes,
         tools: [...AGENT_TOOL_NAMES],
-        checkedAt: null,
+        checkedAt: previous.checkedAt,
         error: describePermissionError(error),
       };
       this.#set(next);
@@ -174,6 +188,13 @@ export class PermissionRegistry {
 
   #set(next: PermissionState): void {
     this.#state = next;
-    for (const listener of this.#listeners) listener(next);
+    for (const listener of [...this.#listeners]) {
+      try {
+        listener(next);
+      } catch (error) {
+        // 监听器负责注册工具；单个监听器失败不能把权限读取本身判成失败。
+        this.#onListenerError?.(error);
+      }
+    }
   }
 }

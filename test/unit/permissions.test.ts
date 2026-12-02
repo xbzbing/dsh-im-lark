@@ -18,6 +18,7 @@ const ALL_SCOPES = [
   'docx:document',
   'docx:document:write_only',
   'docx:document.block:convert',
+  'wiki:node:read',
   'drive:drive',
 ];
 
@@ -36,11 +37,15 @@ test('权限：全量 scope 启用全部工具；缺关键 scope 时只去掉对
     allowedTools(ALL_SCOPES.filter((item) => item !== 'docx:document.block:convert')),
     ['lark_send_message', 'lark_send_image', 'lark_send_file', 'lark_doc_read', 'lark_doc_update', 'lark_doc_delete'],
   );
+  assert.deepEqual(
+    allowedTools(ALL_SCOPES.filter((item) => item !== 'wiki:node:read')),
+    ['lark_send_message', 'lark_send_image', 'lark_send_file', 'lark_doc_create', 'lark_doc_append', 'lark_doc_update', 'lark_doc_delete'],
+  );
   assert.deepEqual(allowedTools([]), []);
 });
 
 test('权限：docx:document 同时覆盖读、建、追加、改；创建也可用 create scope', () => {
-  const base = ['im:message:send_as_bot', 'im:resource', 'docx:document.block:convert', 'drive:drive'];
+  const base = ['im:message:send_as_bot', 'im:resource', 'docx:document.block:convert', 'wiki:node:read', 'drive:drive'];
   assert.deepEqual(allowedTools([...base, 'docx:document']), [...AGENT_TOOL_NAMES]);
   assert.deepEqual(allowedTools([...base, 'docx:document:create', 'docx:document:write_only', 'docx:document:readonly']), [...AGENT_TOOL_NAMES]);
 });
@@ -67,6 +72,7 @@ test('权限：错误码翻成可操作文案', () => {
   assert.match(describePermissionError(new LarkFailure({ kind: 'other', code: 210508 })), /application:application:self_manage/);
   assert.match(describePermissionError(new LarkFailure({ kind: 'network' })), /网络错误/);
   assert.match(describePermissionError(new LarkFailure({ kind: 'other', message: '平台拒绝' })), /平台拒绝/);
+  assert.equal(describePermissionError(new Error('/Users/ankh/secret/path')), '读取权限失败');
 });
 
 test('权限缓存：成功时按 scope 过滤工具并通知订阅者', async () => {
@@ -81,6 +87,7 @@ test('权限缓存：成功时按 scope 过滤工具并通知订阅者', async (
           scope('im:message:send_as_bot'),
           scope('im:resource'),
           scope('docx:document:readonly'),
+          scope('wiki:node:read'),
         ],
       };
     },
@@ -88,7 +95,7 @@ test('权限缓存：成功时按 scope 过滤工具并通知订阅者', async (
 
   assert.deepEqual(result.tools, ['lark_send_message', 'lark_send_image', 'lark_send_file', 'lark_doc_read']);
   assert.equal(result.checkedAt !== null, true);
-  assert.deepEqual(result.scopes.map((item) => item.scope), ['im:message:send_as_bot', 'im:resource', 'docx:document:readonly']);
+  assert.deepEqual(result.scopes.map((item) => item.scope), ['im:message:send_as_bot', 'im:resource', 'docx:document:readonly', 'wiki:node:read']);
   assert.deepEqual(states.at(-1), result.tools);
   unsubscribe();
 });
@@ -131,4 +138,65 @@ test('权限缓存：旧应用的晚到结果不覆盖新应用', async () => {
 
   assert.deepEqual(registry.current.tools, newResult.tools);
   assert.deepEqual(registry.current.tools, ['lark_send_message']);
+});
+
+test('权限缓存：同一应用后发请求优先，失败保留上次成功列表', async () => {
+  const registry = new PermissionRegistry();
+  let resolveOld: ((value: { scopes: LarkAppScope[] }) => void) | undefined;
+  const oldCall = registry.refresh({
+    async getScopes() {
+      return await new Promise<{ scopes: LarkAppScope[] }>((resolve) => {
+        resolveOld = resolve;
+      });
+    },
+  }, 'cli_same');
+  const newer = await registry.refresh({
+    async getScopes() {
+      return { scopes: [scope('im:message:send_as_bot')] };
+    },
+  }, 'cli_same');
+  resolveOld?.({ scopes: [scope('drive:drive')] });
+  await oldCall;
+  assert.deepEqual(registry.current.tools, newer.tools);
+
+  const failed = await registry.refresh({
+    async getScopes(): Promise<never> {
+      throw new LarkFailure({ kind: 'network' });
+    },
+  }, 'cli_same');
+  assert.deepEqual(failed.scopes.map((item) => item.scope), ['im:message:send_as_bot']);
+  assert.equal(failed.checkedAt, newer.checkedAt);
+  assert.deepEqual(failed.tools, [...AGENT_TOOL_NAMES]);
+  assert.match(failed.error ?? '', /网络错误/);
+});
+
+test('权限缓存：监听器抛错不把权限读取判成失败', async () => {
+  const errors: unknown[] = [];
+  const registry = new PermissionRegistry((error) => errors.push(error));
+  registry.subscribe(() => {
+    throw new Error('listener boom');
+  });
+
+  const result = await registry.refresh({
+    async getScopes() {
+      return { scopes: [scope('im:message:send_as_bot')] };
+    },
+  }, 'cli_test');
+
+  assert.equal(result.checkedAt !== null, true);
+  assert.equal(result.error, undefined);
+  // 首次 refresh 会先 reset 一次状态，监听器可能收到两次通知。
+  assert.ok(errors.length >= 1);
+});
+
+test('权限缓存：应用信息里的 app_id 与当前绑定不一致时拒绝', async () => {
+  const registry = new PermissionRegistry();
+  const result = await registry.refresh({
+    async getScopes() {
+      return { appId: 'cli_other', scopes: [scope('im:message:send_as_bot')] };
+    },
+  }, 'cli_test');
+
+  assert.deepEqual(result.tools, [...AGENT_TOOL_NAMES]);
+  assert.match(result.error ?? '', /不一致/);
 });
