@@ -13,10 +13,13 @@ import type { LarkBridge } from './bridge.ts';
 import { InboundPipeline } from './inbound-pipeline.ts';
 import { createSdkLarkApi } from './lark/api.ts';
 import type { LarkApi, SdkClientLike } from './lark/api.ts';
+import { createSdkLarkDocsApi, unavailableDocsApi } from './lark/docs.ts';
+import type { LarkDocsApi, SdkDocsClientLike } from './lark/docs.ts';
 import type { LarkLogger } from './lark/connection.ts';
 import { createSdkClient } from './lark/sdk.ts';
 import type { LarkCredentials } from './lark/types.ts';
 import { OutboundChannel } from './outbound.ts';
+import type { OutboundImage } from './outbound.ts';
 import type { BridgeHealth, OwnerMessageDraft } from './protocol.ts';
 import { addReaction, REACTION_DONE } from './reactions.ts';
 import { SeenStore } from './state/seen.ts';
@@ -63,18 +66,32 @@ export interface LarkStackOptions {
   chatFor?: (sender: string) => string | undefined;
   /** 测试注入；默认用官方 SDK 建客户端。 */
   createApi?: (app: LarkCredentials) => LarkApi;
+  /** 测试注入；默认用同一个 SDK 客户端建文档端口。 */
+  createDocsApi?: (app: LarkCredentials) => LarkDocsApi;
   now?: () => number;
+}
+
+export interface OwnerSendResult {
+  ok: boolean;
+  messageIds: string[];
+  messagesSent: number;
+  error?: string;
 }
 
 export interface LarkStack {
   readonly app: LarkCredentials;
   readonly api: LarkApi;
+  readonly docs: LarkDocsApi;
   readonly bridge: LarkBridge;
   readonly pipeline: InboundPipeline;
   readonly standalone: StandaloneChat;
   readonly sink: LarkEventSink;
   /** 主动给主人发一条纯文本（提醒用）；没有主人或发送失败时返回 false。 */
   notify(text: string): Promise<boolean>;
+  /** 给主人发一段 Markdown（工具用）；失败时带可读原因。 */
+  sendOwnerMessage(input: { text: string; title?: string }): Promise<OwnerSendResult>;
+  /** 给主人发一张图片（工具用）。 */
+  sendOwnerImage(input: { bytes: Uint8Array; fileName: string }): Promise<OwnerSendResult>;
   /** 主动给主人发一张可作答的卡片；没有主人或发送失败时返回 null。 */
   sendCard(card: Card): Promise<string | null>;
   /** 把已发出的卡片改成终态；失败由调用方决定吞掉还是记日志。 */
@@ -85,12 +102,18 @@ export interface LarkStack {
 export function createLarkStack(options: LarkStackOptions): LarkStack {
   const { app, logger } = options;
   const now = options.now ?? Date.now;
-  const api =
-    options.createApi?.(app) ??
-    createSdkLarkApi({
-      client: createSdkClient({ ...app, ...(logger === undefined ? {} : { logger }) }) as unknown as SdkClientLike,
-      logger,
-    });
+  let sdkClient: SdkClientLike | undefined;
+  const api = options.createApi?.(app) ?? createSdkLarkApi({
+    client: (sdkClient = createSdkClient({
+      ...app,
+      ...(logger === undefined ? {} : { logger }),
+    })),
+    logger,
+  });
+  const docs = options.createDocsApi?.(app)
+    ?? (sdkClient === undefined
+      ? unavailableDocsApi('没有注入文档端口')
+      : createSdkLarkDocsApi({ client: sdkClient as unknown as SdkDocsClientLike }));
 
   // 「处理状态表情」开关同时管完成标记：关掉时收到的 Get 与完成的 DONE 都不打。
   const typing = options.typing ?? options.config.typingIndicator;
@@ -158,16 +181,30 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
   };
 
   let sequence = 0;
-  const notify = async (text: string): Promise<boolean> => {
+  const sendOwner = async (input: {
+    text?: string;
+    title?: string;
+    images?: readonly OutboundImage[];
+  }): Promise<OwnerSendResult> => {
     const owner = options.owners.peek();
-    if (owner === null || owner.chatId === '') return false;
+    if (owner === null || owner.chatId === '') {
+      return { ok: false, messageIds: [], messagesSent: 0, error: '还没有主人：先在飞书里私聊机器人。' };
+    }
     const receipt = await standaloneOutbound.deliver({
-      deliveryId: `reminder-${now()}-${(sequence += 1)}`,
+      deliveryId: `agent-${now()}-${(sequence += 1)}`,
       chatId: owner.chatId,
-      text,
+      text: input.text ?? '',
+      ...(input.title === undefined ? {} : { title: input.title }),
+      ...(input.images === undefined ? {} : { images: input.images }),
     });
-    return receipt.errorCode === undefined;
+    return {
+      ok: receipt.errorCode === undefined,
+      messageIds: receipt.messageIds,
+      messagesSent: receipt.messagesSent,
+      ...(receipt.error === undefined ? {} : { error: receipt.error }),
+    };
   };
+  const notify = async (text: string): Promise<boolean> => (await sendOwner({ text })).ok;
 
   let cardSequence = 0;
   const sendCard = async (card: Card): Promise<string | null> => {
@@ -186,11 +223,14 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
   return {
     app,
     api,
+    docs,
     bridge,
     pipeline,
     standalone,
     sink,
     notify,
+    sendOwnerMessage: (input) => sendOwner(input),
+    sendOwnerImage: (input) => sendOwner({ images: [{ bytes: input.bytes, fileName: input.fileName }] }),
     sendCard,
     patchCard: async (messageId, card) => {
       await api.patchCard({ messageId, card });

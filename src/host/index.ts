@@ -13,6 +13,8 @@
  */
 
 import { LocalConfigStore, normalizePluginConfig } from './config.ts';
+import { registerAgentTools } from './agent-tools.ts';
+import type { ToolRegistryLike } from './agent-tools.ts';
 import { probeCredentials } from './state/credentials.ts';
 import type { PluginConfig } from './config.ts';
 import { injectOptional, resolveLogger } from './host-context.ts';
@@ -30,6 +32,7 @@ import { createLarkStack } from './stack.ts';
 import type { LarkStack } from './stack.ts';
 import { CredentialStore } from './state/credentials.ts';
 import { DirectBindingStore, OwnerStore } from './state/direct.ts';
+import { DocumentStore } from './state/docs.ts';
 import { ListingStore } from './state/listing.ts';
 import type { StandaloneController } from './standalone.ts';
 import { ensurePrivateDir } from './state/files.ts';
@@ -67,6 +70,7 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
   const settings = new LocalConfigStore({ dataDir: normalized.dataDir, config: normalized, logger });
   const bindings = new DirectBindingStore({ dataDir: normalized.dataDir, logger });
   const owners = new OwnerStore({ dataDir: normalized.dataDir, logger });
+  const documents = new DocumentStore({ dataDir: normalized.dataDir, logger });
   const listing = new ListingStore({ dataDir: normalized.dataDir, logger });
   // 默认工作区目录与状态目录分开：会话的 cwd 不该能读到 App Secret。
   const workspaces = new Workspaces({ dir: resolveDefaultWorkspace(), logger });
@@ -411,10 +415,27 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
     },
   });
 
+  // 模型工具：发消息、图片、文档读写。tools 服务不在时静默跳过，插件仍可只做 IM 桥。
+  injectOptional(ctx, 'tools', (scope) => {
+    const registry = scope.tools as ToolRegistryLike | undefined;
+    if (registry === undefined || typeof registry.register !== 'function') return;
+    const dispose = registerAgentTools({
+      registry,
+      config: normalized,
+      getStack: () => stack,
+      owners,
+      docs: documents,
+      logger,
+    });
+    scope.effect?.(() => dispose, 'dsh-im-lark: 模型工具');
+  });
+
   try {
     await ensurePrivateDir(normalized.dataDir);
     // 提前读一次主人身份：重启后核心可能在下一条入站消息之前就回交付。
     await owners.get();
+    // 文档登记表同理：删除守卫要能在第一轮工具调用前回答。
+    await documents.load();
   } catch (error) {
     logger.error?.('初始化状态目录失败', error instanceof Error ? error.message : String(error));
   }
