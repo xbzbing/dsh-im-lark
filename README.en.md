@@ -18,7 +18,7 @@ The two modes are mutually exclusive: the core is used only when "Use my super a
 ## Features
 
 - **Inbound**: text, rich text, images, files; voice, video and stickers get an explicit notice instead of being dropped silently
-- **Outbound**: Markdown cards and images; long answers are split by both character count and card size limits
+- **Outbound**: Markdown cards, images and files; long answers are split by both character count and card size limits
 - **Quoted replies**: answers quote the message that triggered them, in DMs and groups alike
 - **Processing feedback**: an incoming message gets a `Get` reaction first; `DONE` is added to the original message only after the answer is actually delivered, and the two stay side by side. Being queued is not completion (the core queues the message and runs the task asynchronously). In core mode the plugin follows the core's `completes` markers (stall notices, dispatch receipts and transfer confirmations never carry them; cancelled, failed, approval-rejected or token-limit-truncated rounds do not carry them either, because they have no normal answer; older cores do not send them at all). Standalone mode aligns reactions per turn, and reminder answers are marked at settlement time (when only some questions are answered the reminder is still waiting, so no `DONE`). On failure only `Get` remains — never a false "done". Each message is marked once. Feishu has no official "typing" API
 - **Card updates**: streaming answers update the same card in place; after platform limits (14 days, 5 QPS per card) a new card is sent
@@ -26,6 +26,7 @@ The two modes are mutually exclusive: the core is used only when "Use my super a
 - **Groups**: only messages that @mention the bot are handled (only the @-scoped group permissions are requested); the whole group is never read
 - **Task reminders**: in standalone mode, a long turn (30 minutes by default) sends a reminder with elapsed time and conclusion when it ends; a failed or externally aborted turn is reported immediately with the original error. A stop pressed by the owner is not a failure
 - **Panel**: create an app with one scan on the Web plugin page, or enter App ID / App Secret manually; see connection state, toggle send/receive and core mode, change message behaviour; in standalone mode, adjust in-turn steering, session workspace, question/approval reminders and long-task reminders
+- **Permission awareness**: after binding, the plugin reads the app's enabled permissions and registers model tools accordingly; a collapsed "Bot permissions" card shows the chat/doc permission count in its title once bound, and expands to the enabled tools plus the matching chat/document scopes
 
 > Question cards have been verified in a real Feishu tenant in both standalone and core mode, in **both shapes — one question and several questions inside one form**: single and multi select are distinguished by card copy, several questions are laid out as ①②③ with bold headings, and a submission returns the checked options plus the "other" input per question. Rejected answers give visible feedback in both modes: a card that can still be answered is **re-rendered whole** with the reason (Feishu form submissions are one-shot; a text-only hint would leave the card unclickable), previously checked and typed content is restored, and you can adjust and submit again; a card that can no longer be answered becomes invalid and loses its checkboxes. `Get` / `DONE` reactions and card layout vary slightly with tenant settings; what you see is what the platform does.
 
@@ -78,6 +79,9 @@ The created app still needs its permissions and event subscriptions confirmed (n
      `docx:document.block:convert`, `wiki:node:read`; add `docx:document` to create documents,
      `drive:drive` to delete them, and `docs:permission.member:create` to share a document with the owner.
      After adding scopes, **create and publish a version**, otherwise they do not take effect
+   - Read the permission list (for the panel): `application:application:self_manage`. Without it the
+     permission card shows a read failure and tools fall back to the full set; existing send/receive
+     behaviour is unaffected
 4. **Events & callbacks**:
    - "Event subscriptions": choose the **long connection** mode and subscribe to `im.message.receive_v1`;
    - "Callback configuration": add `card.action.trigger` (needed for card interactions), also over the long connection
@@ -104,7 +108,7 @@ Static config lives in the profile patch; restart to apply:
     longTaskReminders: true # standalone: send a completion reminder when a turn exceeds the threshold
     longTaskMinutes: 30     # long-task threshold (1–1440 minutes)
     failureReminders: true  # standalone: report a failed or externally aborted turn immediately
-    agentTools: true        # register model tools (send messages/images, read/write cloud docs)
+    agentTools: true        # register model tools (send messages/images/files, read/write cloud docs)
     docBaseUrl: ''          # prefix for generated doc links, e.g. https://x.feishu.cn; empty falls back to the file list
     docFolderToken: ''      # app folder for new documents; empty uses the app root
 ```
@@ -117,25 +121,39 @@ The plugin exposes its existing capabilities as model tools, available to agents
 
 | Tool | Effect |
 | --- | --- |
-| `lark_send_message` | Send Markdown to the owner's DM, with an optional card title |
+| `lark_send_message` | Render Markdown as a Feishu card and send it to the owner's DM, with an optional title |
 | `lark_send_image` | Send a local image to the owner's DM (png/jpg/jpeg/webp/gif, ≤10 MB) |
+| `lark_send_file` | Send a local file to the owner's DM (≤30 MB, type inferred from the extension) |
 | `lark_doc_read` | Read docx plain text by URL or token; `include_blocks` also returns blocks and `block_id`s |
 | `lark_doc_create` | Create a docx with Markdown, then try to add the owner as a collaborator |
 | `lark_doc_append` | Append Markdown to an existing docx |
 | `lark_doc_update` | Replace the text of one text block (get `block_id` via `lark_doc_read` first) |
 | `lark_doc_delete` | Delete a document **created by this plugin**; only IDs recorded in `documents.json` are accepted |
 
-The send tools have no `to` parameter: the recipient is always the owner. Doc tools use the app identity
-only, so new documents live in the app's cloud space. For the owner to see one in the web UI, the app must
+The send tools have no `to` parameter: the recipient is always the owner. `lark_send_message` sends a card
+rather than plain text, so headings, lists, code blocks, quotes and tables render as Markdown; images and
+files are uploaded before sending.
+
+Doc tools use the app identity only, so new documents live in the app's cloud space. For the owner to see one in the web UI, the app must
 add them as a collaborator (`docs:permission.member:create`); creation attempts this automatically and only
 warns on failure. To read an existing owner document, the owner must add the app via "… → More → Add document app".
 `lark_doc_read` truncates plain text at 20,000 characters and returns at most 500 blocks.
 
-> All seven tools are registered and unit-tested, and the send paths reuse the already-verified outbound
-> pipeline; **the document path has not been exercised against a real tenant** — the current app only has
-> docx read/write and convert scopes, not the ones needed to create, delete or share. After adding the
-> scopes and publishing a version, verify create/read/append/update/delete on a scratch document before
-> relying on it.
+Tools are not always registered as a full set: after binding, the plugin reads the app permissions and
+registers only tools whose scopes are satisfied; if reading fails it keeps the full set as a fallback.
+The "Bot permissions" card is collapsed by default, shows the permission count in its title once bound,
+and expands to the enabled tools plus only **chat and cloud-document** scopes (grouped as "Chat" and
+"Cloud documents"). Use "Refresh permissions" after changing scopes to re-read immediately. Other scope
+categories are not shown in this card.
+
+> All eight tools are registered and unit-tested. On 2026-12-02 the Markdown card, image and file send
+> paths were verified against a real tenant; create, read, append, update-block and delete were verified
+> on a scratch document, which was then cleaned up. If reading permissions fails, the full tool set is
+> still used as a fallback.
+
+This phase covers chat sending and cloud-document operations only. Group management, message management,
+inbound files, sheets/bitable, wiki, calendar and similar capabilities are out of scope; see
+[`docs/design/一期范围与后续能力.md`](docs/design/一期范围与后续能力.md) for the follow-up plan.
 
 ## Standalone commands
 
