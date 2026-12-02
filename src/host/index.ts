@@ -30,7 +30,7 @@ import { LarkRuntime } from './runtime.ts';
 import type { RuntimeStatus } from './runtime.ts';
 import { createLarkStack } from './stack.ts';
 import type { LarkStack } from './stack.ts';
-import { PermissionRegistry } from './permissions.ts';
+import { PermissionRefresher, PermissionRegistry, shouldRefreshPermissions } from './permissions.ts';
 import { CredentialStore } from './state/credentials.ts';
 import { DirectBindingStore, OwnerStore } from './state/direct.ts';
 import { DocumentStore } from './state/docs.ts';
@@ -82,6 +82,9 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
   const permissions = new PermissionRegistry((error) => {
     logger.error?.('权限监听器失败', error instanceof Error ? error.message : String(error));
   });
+  const permissionRefresh = new PermissionRefresher(permissions, () =>
+    stack === null ? null : { appInfo: stack.appInfo, appId: stack.app.appId },
+  );
   let service: MySuperagentService | undefined;
   let coreHandle: BridgeHandle | undefined;
   let controller: StandaloneController | null = null;
@@ -89,6 +92,8 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
   let botOpenId: string | undefined;
   /** 这个 open_id 属于哪个 App：换应用/晚到的自检不能覆盖。 */
   let botOpenIdFor: string | undefined;
+  /** 上一次「接入飞书」开关；null = 还没收到设置（load 前读 current 会抛错）。 */
+  let lastEnabled: boolean | null = null;
 
   /** 当前是否应该把消息交给核心（面板开关开 + 服务在）。 */
   const coreEnabled = (): boolean => service !== undefined && settings.current.superagent;
@@ -140,10 +145,7 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
   };
 
   /** 读一次当前应用的权限；失败由注册表记成可读原因，不把连接带崩。 */
-  const refreshPermissions = async (): Promise<void> => {
-    if (stack === null) return;
-    await permissions.refresh(stack.appInfo, stack.app.appId);
-  };
+  const refreshPermissions = (): Promise<void> => permissionRefresh.run();
 
   const sync = (app: LarkCredentials | null): void => {
     if (app === null) {
@@ -166,9 +168,10 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
       features: () => (coreEnabled() ? service?.protocol.features ?? [] : ['owner-images', 'owner-files']),
       // 核心声明 owner-lookup 时，非主人消息不下载媒体；没有核心/没有该能力时交给独立模式自己判。
       onOwner: (sender, chatId, chatType) => {
-        // 主动发送优先单聊：群里说话只更新「还没有任何会话」时的兜底。
-        const current = owners.peek();
-        if (current !== null && current.openId === sender && chatType !== 'p2p') return;
+        // 主动发送（三个工具、提醒、`/lark`）只该落到主人单聊：群会话的 chatId 一旦
+        // 写进 owner.json，模型产出、本机文件和提醒就会发到群里。回复路由另有
+        // `senderChats`，不依赖这里，所以非单聊一律不记。
+        if (chatType !== 'p2p') return;
         void owners.remember(sender, chatId).catch((error: unknown) => {
           logger.debug?.('镜像主人身份失败', error instanceof Error ? error.message : String(error));
         });
@@ -243,7 +246,12 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
       }),
     onChange: ({ app }) => sync(app),
     onSettings: (saved) => {
+      // 纯设置改动不会触发 onChange（sync），所以「先绑凭据、后开接入」时权限
+      // 一直是未读取、工具退回全量。这里补一次重读；重复开关由刷新去重兜住。
+      const reopened = shouldRefreshPermissions(lastEnabled, saved.enabled);
+      lastEnabled = saved.enabled;
       applyRouting();
+      if (reopened) void refreshPermissions();
       reminders.configure({ enabled: saved.questionReminders, delayMinutes: saved.questionDelayMinutes });
       longTasks.configure({
         enabled: saved.longTaskReminders,
