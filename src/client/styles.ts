@@ -60,7 +60,10 @@ export const STYLES = `
 .lark-permission-category { display: flex; flex-direction: column; }
 .lark-permission-category + .lark-permission-category { border-top: 1px solid var(--dsw-alias-border-l1); }
 .lark-permission-category-title {
+  position: sticky; top: 0; z-index: 1;
   padding: 8px 0 4px;
+  background: var(--dsw-alias-bg-l1, var(--dsw-alias-bg-base, #fff));
+  box-shadow: 0 1px 0 var(--dsw-alias-border-l1);
   color: var(--dsw-alias-label-secondary);
   font-size: 12px; font-weight: 600; line-height: 18px;
 }
