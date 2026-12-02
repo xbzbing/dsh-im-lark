@@ -8,7 +8,6 @@
  * 收件人固定是主人：与 `dsh-lark-send` 同一条安全边界，不提供 `to` 参数。
  */
 
-import { readFile, stat } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
 
 import { MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_IMAGE_BYTES } from '../shared/limits.ts';
@@ -28,6 +27,7 @@ import type { AgentToolName } from './permissions.ts';
 import type { LarkStack } from './stack.ts';
 import type { DocumentStore } from './state/docs.ts';
 import type { PluginLogger } from './host-context.ts';
+import { readLocalFile } from './local-file.ts';
 
 export interface AgentToolDefinition {
   readonly name: string;
@@ -418,30 +418,6 @@ function stackOf(deps: AgentToolDeps): LarkStack {
     throw new Error('飞书未就绪：先在插件面板配置 App ID / App Secret，并确认连接已启动');
   }
   return stack;
-}
-
-/**
- * 读本机文件前先看元数据：模型可以传任意路径，不能先把几十 GB 的文件读进内存
- * 再拒绝。读后仍复核字节数，覆盖 stat 与 read 之间文件被换掉的情况。
- */
-async function readLocalFile(
-  path: string,
-  maxBytes: number,
-  label: string,
-  signal: AbortSignal,
-): Promise<Uint8Array> {
-  const info = await stat(path);
-  if (!info.isFile()) throw new Error(`${label}不是普通文件`);
-  if (info.size === 0) throw new Error(`不能发送空${label}`);
-  if (info.size > maxBytes) {
-    throw new Error(`${label}超过 ${Math.round(maxBytes / 1024 / 1024)} MB`);
-  }
-  const bytes = await readFile(path, { signal });
-  if (bytes.byteLength === 0) throw new Error(`不能发送空${label}`);
-  if (bytes.byteLength > maxBytes) {
-    throw new Error(`${label}超过 ${Math.round(maxBytes / 1024 / 1024)} MB`);
-  }
-  return bytes;
 }
 
 function requireString(args: unknown, key: string): string {
