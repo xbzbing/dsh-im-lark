@@ -49,7 +49,7 @@ export function parseCommand(input: string): StandaloneCommand | null {
     case 'models':
       return { kind: 'models' };
     case 'model':
-      return { kind: 'model', ref: parseModelRef(rest) };
+      return { kind: 'model', ref: firstToken(rest) };
     case 'send':
       return parseDelivery('send', rest);
     case 'queue':
@@ -76,14 +76,14 @@ function parseSessions(rest: string): StandaloneCommand {
   return Number.isInteger(page) && page > 0 ? { kind: 'sessions', page } : { kind: 'sessions' };
 }
 
-function parseModelRef(rest: string): string {
+/** 取第一个空白前的参数；命令只认一个引用，其余内容另走 delivery 解析。 */
+function firstToken(rest: string): string {
   const space = rest.search(/\s/);
   return space < 0 ? rest : rest.slice(0, space);
 }
 
 function parseSwitch(rest: string): StandaloneCommand {
-  const space = rest.search(/\s/);
-  return { kind: 'switch', ref: space < 0 ? rest : rest.slice(0, space) };
+  return { kind: 'switch', ref: firstToken(rest) };
 }
 
 export const HELP_TEXT = [

@@ -18,12 +18,14 @@ import { SendWatcher } from './session-watch.ts';
 import { asRecord, modelFromAssistantMessage, textFromAssistantMessage } from './session-text.ts';
 import { ModelCommands } from './standalone-models.ts';
 import type { ModelCatalog } from './standalone-models.ts';
+import { formatDuration, statusLine, statusTextOf } from './standalone-status.ts';
+import type { TraceRecord } from './standalone-status.ts';
 import { handleSendCommand } from './standalone-send.ts';
 import { handleSessionsCommand } from './standalone-sessions.ts';
 import { handleSwitchCommand } from './standalone-switch.ts';
 import type { StandaloneCommand } from './standalone-command.ts';
 import { HELP_TEXT, parseCommand } from './standalone-command.ts';
-import type { BusyMode, StandaloneController } from './standalone-types.ts';
+import type { BusyMode, StandaloneController, StandaloneOptions, StandaloneStatus } from './standalone-types.ts';
 import type { LarkLogger } from './lark/connection.ts';
 import type { LarkInboundMessage } from './lark/types.ts';
 import type { OutboundChannel } from './outbound.ts';
@@ -32,52 +34,9 @@ import type { LocalSettings } from './config.ts';
 import type { DirectBindingStore, OwnerStore } from './state/direct.ts';
 import type { ListingStore } from './state/listing.ts';
 
-export type { BusyMode, PromptPart, StandaloneController } from './standalone-types.ts';
+export type { BusyMode, PromptPart, StandaloneController, StandaloneOptions, StandaloneStatus } from './standalone-types.ts';
+export { formatDuration } from './standalone-status.ts';
 export { buildContent } from './prompt-content.ts';
-
-export interface StandaloneOptions {
-  outbound: OutboundChannel;
-  bindings: DirectBindingStore;
-  owners: OwnerStore;
-  /** `/sessions` 的序号快照（落盘在 `sessions.json`）。 */
-  listing: ListingStore;
-  settings: () => LocalSettings;
-  controller: () => StandaloneController | null;
-  /** 插件自动创建的默认工作区 id；空串表示用宿主默认位置。 */
-  workspaceId?: () => string;
-  /** 宿主 `llm` 服务：`/models`、`/model` 的目录来源；不提供时命令明确报不可用。 */
-  models?: () => ModelCatalog | null;
-  logger?: LarkLogger;
-  now?: () => number;
-  /** 建会话时标题里带的主人标识（App ID 尾号）。 */
-  ownerLabel?: () => string;
-  /** 提交超时：只约束「受理前」的等待。 */
-  submitTimeoutMs?: number;
-  /** `/send`、`/queue` 等回答的上限（默认 30 分钟；测试可调小）。 */
-  sendTimeoutMs?: number;
-  /** 测试注入的定时器（生产用 `setTimeout().unref()`）。 */
-  setTimer?: (callback: () => void, ms: number) => unknown;
-  clearTimer?: (handle: unknown) => void;
-  /**
-   * 这一轮真正结束（回答已发出）或命令处理完后，给触发它的原消息补 `DONE`
-   * （入参是平台消息 id）。是否打表情（面板开关）由注入方判断。
-   */
-  markDone?: (platformMessageId: string) => void;
-}
-
-export interface StandaloneStatus {
-  bound: boolean;
-  sessionId?: string;
-  running: boolean;
-  available: boolean;
-  mode: BusyMode;
-}
-
-interface TraceRecord {
-  model: string;
-  durationMs: number;
-  at: number;
-}
 
 const SUBMIT_TIMEOUT_MS = 30_000;
 
@@ -111,6 +70,8 @@ export class StandaloneChat {
   #startedAt = 0;
   #model = '';
   #modelProvider = '';
+  /** 上一轮实际用的推理等级；`/model` 切换时带上，避免宿主把显式强度清掉。 */
+  #reasoningEffort: string | undefined;
   #lastTrace: TraceRecord | null = null;
   #sequence = 0;
   #creating: Promise<string> | null = null;
@@ -133,10 +94,15 @@ export class StandaloneChat {
       catalog: () => this.#models(),
       controller: () => this.#controller(),
       binding: () => this.#bindings.peek(),
-      current: () => ({ provider: this.#modelProvider, model: this.#model }),
-      onSelected: (provider, model) => {
-        this.#modelProvider = provider;
-        this.#model = model;
+      current: () => ({
+        provider: this.#modelProvider,
+        model: this.#model,
+        ...(this.#reasoningEffort === undefined ? {} : { reasoningEffort: this.#reasoningEffort }),
+      }),
+      onSelected: (selection) => {
+        this.#modelProvider = selection.provider;
+        this.#model = selection.model;
+        if (selection.reasoningEffort !== undefined) this.#reasoningEffort = selection.reasoningEffort;
       },
       reply: (text) => this.#reply(text),
       logger: this.#logger,
@@ -224,9 +190,14 @@ export class StandaloneChat {
         this.#startedAt = this.#now();
         return;
       case 'model/selection': {
+        // data 就是完整的 ModelSelection：provider、model、可选的 reasoningEffort。
         const data = asRecord(entry.data);
-        const model = typeof data?.model === 'string' ? data.model : '';
+        const model = typeof data?.model === 'string' ? data.model.trim() : '';
+        const provider = typeof data?.provider === 'string' ? data.provider.trim() : '';
+        const effort = typeof data?.reasoningEffort === 'string' ? data.reasoningEffort.trim() : '';
         if (model !== '') this.#model = model;
+        if (provider !== '') this.#modelProvider = provider;
+        this.#reasoningEffort = effort === '' ? undefined : effort;
         return;
       }
       case 'assistant/message': {
@@ -268,9 +239,23 @@ export class StandaloneChat {
   async reset(): Promise<void> {
     this.#running = false;
     this.#answer = '';
+    this.#forgetModel();
     // 旧会话的回合结束会被会话校验丢弃，残留的待结算条目只会被下一轮错认。
     this.#align.clear();
     await this.#bindings.clear();
+  }
+
+  /**
+   * 换会话时忘掉上一个会话的模型与上一条回答。
+   *
+   * `/status`、无参 `/model`、`/models` 的 ✓ 都读这份状态；`/trace` 又是「上一条
+   * 回答」，跨会话残留会让人以为新会话已经选了模型。
+   */
+  #forgetModel(): void {
+    this.#model = '';
+    this.#modelProvider = '';
+    this.#reasoningEffort = undefined;
+    this.#lastTrace = null;
   }
 
   /** 主动发一段文本（CLI 与命令共用）；返回 `deliveryId` 为空的失败原因。 */
@@ -418,6 +403,7 @@ export class StandaloneChat {
           onSwitched: () => {
             this.#running = false;
             this.#answer = '';
+            this.#forgetModel();
             this.#align.clear();
           },
         });
@@ -430,16 +416,14 @@ export class StandaloneChat {
 
   #statusText(): string {
     const binding = this.#bindings.peek();
-    const mode = this.#busyMode();
-    return [
-      '独立模式',
-      '',
-      `会话：${binding === null ? '还没有（发一条消息就会建）' : binding.title ?? binding.sessionId}`,
-      `运行中：${this.#running ? '是' : '否'}`,
-      `回合提交：${mode === 'queue' ? '排队' : '插话'}（\`/queue\` 固定排队）`,
-      `控制器：${this.#controller() === null ? '不可用' : '就绪'}`,
-      `模型：${this.#model === '' ? '未知（还没收到回答）' : `${this.#modelProvider === '' ? '' : `${this.#modelProvider}/`}${this.#model}`}`,
-    ].join('\n');
+    return statusTextOf({
+      sessionLabel: binding === null ? null : binding.title ?? binding.sessionId,
+      running: this.#running,
+      busyMode: this.#busyMode(),
+      controllerReady: this.#controller() !== null,
+      model: this.#model,
+      provider: this.#modelProvider,
+    });
   }
 
   #busyMode(): BusyMode {
@@ -494,18 +478,6 @@ export class StandaloneChat {
     await this.#watcher.drain();
     await this.#bindings.drain();
   }
-}
-
-function statusLine(trace: TraceRecord): string {
-  const parts = [`耗时 ${formatDuration(trace.durationMs)}`];
-  if (trace.model !== '') parts.unshift(`模型 ${trace.model}`);
-  return `_${parts.join(' · ')}_`;
-}
-
-export function formatDuration(ms: number): string {
-  if (ms < 60_000) return `${Math.max(0, Math.round(ms / 1000))} 秒`;
-  const minutes = Math.floor(ms / 60_000);
-  return `${minutes} 分 ${Math.round((ms % 60_000) / 1000)} 秒`;
 }
 
 function errorText(error: unknown): string {

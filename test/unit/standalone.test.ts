@@ -38,6 +38,8 @@ async function harness(
     controller?: Partial<StandaloneController> | null;
     listRows?: Array<Record<string, unknown>>;
     workspaceId?: () => string;
+    /** 可控时钟；`/models` 的序号快照过期要用。 */
+    now?: () => number;
     models?: () => { listProviders(): readonly { id?: string; name?: string }[]; listModels(provider: string): Promise<readonly { id?: string; name?: string }[]> } | null;
     markDone?: (platformMessageId: string) => void;
     /** 出站是否报错（模拟平台发送失败）。 */
@@ -109,7 +111,7 @@ async function harness(
     workspaceId: options.workspaceId,
     ...(options.models === undefined ? {} : { models: options.models }),
     ownerLabel: () => 'abcdef',
-    now: () => 1_000,
+    now: options.now ?? (() => 1_000),
     ...(options.markDone === undefined ? {} : { markDone: options.markDone }),
     ...(options.sendTimeoutMs === undefined ? {} : { sendTimeoutMs: options.sendTimeoutMs }),
     ...(options.setTimer === undefined ? {} : { setTimer: options.setTimer }),
@@ -1340,5 +1342,231 @@ test('模型：/model 没有会话、序号过期、宿主没目录时分别给�
     const stale = inbound();
     await h.chat.handleInbound(stale, draftOf(stale, '/model 1'));
     assert.match(h.deliveries.at(-1)!.text, /序号快照已过期/u);
+  });
+});
+
+test('命令解析：/models、/model 与带参数的引用', () => {
+  assert.deepEqual(parseCommand('/models'), { kind: 'models' });
+  assert.deepEqual(parseCommand('/model'), { kind: 'model', ref: '' });
+  assert.deepEqual(parseCommand('/model 2'), { kind: 'model', ref: '2' });
+  assert.deepEqual(parseCommand('/model p1/m-b'), { kind: 'model', ref: 'p1/m-b' });
+  assert.deepEqual(parseCommand('/model p1/m-b extra'), { kind: 'model', ref: 'p1/m-b' });
+});
+
+test('模型：model/selection 带 provider 时状态与 /models 的 ✓ 都跟着换', async () => {
+  await withTempDir(async (dir) => {
+    const h = await harness(dir.path, {
+      models: () => ({
+        listProviders: () => [{ id: 'p1' }, { id: 'p2' }],
+        async listModels(provider) {
+          return provider === 'p1' ? [{ id: 'm-a' }] : [{ id: 'm-a' }];
+        },
+      }),
+    });
+    const message = inbound();
+    await h.chat.handleInbound(message, draftOf(message, '你好'));
+    h.chat.handleEvent('s_1', { type: 'model/selection', data: { provider: 'p2', model: 'm-a', reasoningEffort: 'max' } });
+
+    const current = inbound();
+    await h.chat.handleInbound(current, draftOf(current, '/model'));
+    assert.match(h.deliveries.at(-1)!.text, /当前模型：p2\/m-a · 推理等级 max/u);
+
+    const list = inbound();
+    await h.chat.handleInbound(list, draftOf(list, '/models'));
+    const text = h.deliveries.at(-1)!.text;
+    assert.match(text, /1\. p1\/m-a$/mu);
+    assert.match(text, /2\. p2\/m-a ✓/u);
+  });
+});
+
+test('模型：/new 后忘掉旧会话的模型与上一条回答', async () => {
+  await withTempDir(async (dir) => {
+    const h = await harness(dir.path, { settings: { replyStatus: true } });
+    const message = inbound();
+    await h.chat.handleInbound(message, draftOf(message, '你好'));
+    h.chat.handleEvent('s_1', { type: 'assistant/message', data: { message: { role: 'assistant', content: [], source: { kind: 'model', provider: 'p1', model: 'm-a' } } } });
+    h.chat.handleEvent('s_1', { type: 'turn/end' });
+
+    const fresh = inbound();
+    await h.chat.handleInbound(fresh, draftOf(fresh, '/new'));
+
+    const current = inbound();
+    await h.chat.handleInbound(current, draftOf(current, '/model'));
+    assert.match(h.deliveries.at(-1)!.text, /还不知道当前模型/u);
+
+    const trace = inbound();
+    await h.chat.handleInbound(trace, draftOf(trace, '/trace'));
+    assert.match(h.deliveries.at(-1)!.text, /还没有收到过回答/u);
+  });
+});
+
+test('模型：/switch 到别的会话后不显示原会话模型', async () => {
+  await withTempDir(async (dir) => {
+    const h = await harness(dir.path, {
+      listRows: [{ sessionId: 's_other', projections: { values: { title: '另一个会话' } }, updatedAt: 1 }],
+    });
+    const message = inbound();
+    await h.chat.handleInbound(message, draftOf(message, '你好'));
+    h.chat.handleEvent('s_1', { type: 'model/selection', data: { provider: 'p1', model: 'm-a' } });
+
+    const list = inbound();
+    await h.chat.handleInbound(list, draftOf(list, '/sessions'));
+    const switched = inbound();
+    await h.chat.handleInbound(switched, draftOf(switched, '/switch 1'));
+    assert.match(h.deliveries.at(-1)!.text, /已切换到/u);
+
+    const current = inbound();
+    await h.chat.handleInbound(current, draftOf(current, '/model'));
+    assert.match(h.deliveries.at(-1)!.text, /还不知道当前模型/u);
+  });
+});
+
+test('模型：序号快照 15 分钟有效，过期后要求重新列', async () => {
+  await withTempDir(async (dir) => {
+    let now = 1_000;
+    const h = await harness(dir.path, {
+      now: () => now,
+      models: () => ({ listProviders: () => [{ id: 'p1' }], async listModels() { return [{ id: 'm-a' }]; } }),
+      controller: {
+        async selectModel(request) {
+          return { selected: { provider: request.provider, model: request.model } };
+        },
+      },
+    });
+    const message = inbound();
+    await h.chat.handleInbound(message, draftOf(message, '你好'));
+
+    const list = inbound();
+    await h.chat.handleInbound(list, draftOf(list, '/models'));
+
+    now += 14 * 60_000;
+    const ok = inbound();
+    await h.chat.handleInbound(ok, draftOf(ok, '/model 1'));
+    assert.match(h.deliveries.at(-1)!.text, /已切换到 p1\/m-a/u);
+
+    now += 2 * 60_000;
+    const stale = inbound();
+    await h.chat.handleInbound(stale, draftOf(stale, '/model 1'));
+    assert.match(h.deliveries.at(-1)!.text, /序号快照已过期/u);
+  });
+});
+
+test('模型：宿主错误只回错误码与固定建议，不把原文发给飞书', async () => {
+  await withTempDir(async (dir) => {
+    const h = await harness(dir.path, {
+      models: () => ({ listProviders: () => [{ id: 'p1' }], async listModels() { return [{ id: 'm-a' }]; } }),
+      controller: {
+        async selectModel() {
+          const error = new Error('adapter https://internal.example/v1 failed at /Users/ankh/secret');
+          Object.assign(error, { code: 'session/model-unavailable' });
+          throw error;
+        },
+      },
+    });
+    const message = inbound();
+    await h.chat.handleInbound(message, draftOf(message, '你好'));
+    const list = inbound();
+    await h.chat.handleInbound(list, draftOf(list, '/models'));
+
+    const select = inbound();
+    await h.chat.handleInbound(select, draftOf(select, '/model 1'));
+    const text = h.deliveries.at(-1)!.text;
+    assert.match(text, /切换失败（session\/model-unavailable）/u);
+    assert.doesNotMatch(text, /internal\.example/u);
+    assert.doesNotMatch(text, /\/Users\/ankh/u);
+  });
+});
+
+test('模型：供应商目录抛错、全部读取失败、部分失败分别有可读提示', async () => {
+  await withTempDir(async (dir) => {
+    const broken = await harness(dir.path, {
+      models: () => ({ listProviders() { throw new Error('boom'); }, async listModels() { return []; } }),
+    });
+    const first = inbound();
+    await broken.chat.handleInbound(first, draftOf(first, '/models'));
+    assert.match(broken.deliveries.at(-1)!.text, /读取模型目录失败/u);
+
+    const allFail = await harness(dir.path, {
+      models: () => ({
+        listProviders: () => [{ id: 'p1' }, { id: 'p2' }],
+        async listModels() { throw new Error('timeout'); },
+      }),
+    });
+    const second = inbound();
+    await allFail.chat.handleInbound(second, draftOf(second, '/models'));
+    assert.match(allFail.deliveries.at(-1)!.text, /2 个供应商都没有返回结果/u);
+
+    const partial = await harness(dir.path, {
+      models: () => ({
+        listProviders: () => [{ id: 'p1' }, { id: 'bad' }],
+        async listModels(provider) {
+          if (provider === 'bad') throw new Error('timeout');
+          return [{ id: 'm-a' }];
+        },
+      }),
+    });
+    const third = inbound();
+    await partial.chat.handleInbound(third, draftOf(third, '/models'));
+    const text = partial.deliveries.at(-1)!.text;
+    assert.match(text, /1\. p1\/m-a/u);
+    assert.match(text, /另有 1 个供应商读取失败（bad）/u);
+  });
+});
+
+test('模型：超长参数不交给宿主；多供应商同名模型要求写 provider', async () => {
+  await withTempDir(async (dir) => {
+    const selected: string[] = [];
+    const h = await harness(dir.path, {
+      models: () => ({
+        listProviders: () => [{ id: 'p1' }, { id: 'p2' }],
+        async listModels() { return [{ id: 'same' }]; },
+      }),
+      controller: {
+        async selectModel(request) {
+          selected.push(`${request.provider}/${request.model}`);
+          return { selected: { provider: request.provider, model: request.model } };
+        },
+      },
+    });
+    const message = inbound();
+    await h.chat.handleInbound(message, draftOf(message, '你好'));
+    const list = inbound();
+    await h.chat.handleInbound(list, draftOf(list, '/models'));
+
+    const long = inbound();
+    await h.chat.handleInbound(long, draftOf(long, `/model ${'x'.repeat(300)}`));
+    assert.match(h.deliveries.at(-1)!.text, /模型引用太长了/u);
+    assert.equal(selected.length, 0);
+
+    const ambiguous = inbound();
+    await h.chat.handleInbound(ambiguous, draftOf(ambiguous, '/model same'));
+    assert.match(h.deliveries.at(-1)!.text, /多个供应商下都有/u);
+
+    const explicit = inbound();
+    await h.chat.handleInbound(explicit, draftOf(explicit, '/model p2/same'));
+    assert.deepEqual(selected, ['p2/same']);
+  });
+});
+
+test('模型：模型 id 自带斜杠时按精确 id 匹配，不误拆 provider', async () => {
+  await withTempDir(async (dir) => {
+    const selected: string[] = [];
+    const h = await harness(dir.path, {
+      models: () => ({ listProviders: () => [{ id: 'p1' }], async listModels() { return [{ id: 'deepseek-ai/DeepSeek-V3' }]; } }),
+      controller: {
+        async selectModel(request) {
+          selected.push(`${request.provider}/${request.model}`);
+          return { selected: { provider: request.provider, model: request.model } };
+        },
+      },
+    });
+    const message = inbound();
+    await h.chat.handleInbound(message, draftOf(message, '你好'));
+    const list = inbound();
+    await h.chat.handleInbound(list, draftOf(list, '/models'));
+
+    const select = inbound();
+    await h.chat.handleInbound(select, draftOf(select, '/model deepseek-ai/DeepSeek-V3'));
+    assert.deepEqual(selected, ['p1/deepseek-ai/DeepSeek-V3']);
   });
 });

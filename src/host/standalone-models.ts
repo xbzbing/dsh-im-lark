@@ -4,6 +4,11 @@
  * 目录来自宿主 `llm` 服务（`listProviders` + `listModels`），切换走会话控制器的
  * `selectModel`。序号只在最近一次 `/models` 的聊天里有效（15 分钟），与 `dsh-im`
  * 的语义一致：序号是快照，不是稳定 id。
+ *
+ * 健壮性约定：
+ * - provider 目录并行读取，每个都有超时；一个供应商坏了不影响其它；
+ * - 宿主错误原文只进日志，飞书只看到错误码与固定建议（宿主文案可能带端点、路径）；
+ * - `/model` 的参数有长度上限，超长不交给宿主。
  */
 
 import type { LarkLogger } from './lark/connection.ts';
@@ -16,7 +21,7 @@ export interface ModelCatalog {
   listModels(provider: string): Promise<readonly { id?: unknown; name?: unknown }[]>;
 }
 
-export interface ModelChoice {
+interface ModelChoice {
   provider: string;
   model: string;
   label: string;
@@ -27,13 +32,14 @@ export interface ModelCommandHost {
   catalog: () => ModelCatalog | null;
   controller: () => StandaloneController | null;
   binding: () => DirectBinding | null;
-  /** 当前模型（可能为空：还没见过回答，也没切换过）。 */
-  current: () => { provider: string; model: string };
-  /** 切换成功后回写当前模型。 */
-  onSelected: (provider: string, model: string) => void;
+  /** 当前模型与（上一轮实际用的）推理等级；可能为空。 */
+  current: () => { provider: string; model: string; reasoningEffort?: string };
+  /** 切换成功后回写当前选择；`reasoningEffort` 没传表示保持原样。 */
+  onSelected: (selection: { provider: string; model: string; reasoningEffort?: string }) => void;
   reply: (text: string) => Promise<unknown>;
   logger?: LarkLogger;
   now?: () => number;
+  /** 单个 provider 的目录超时。 */
   timeoutMs?: number;
 }
 
@@ -43,12 +49,21 @@ const CHOICE_TTL_MS = 15 * 60_000;
 /** 一次最多列这么多条，避免几百个模型刷屏。 */
 const MAX_CHOICES = 100;
 
+/** `/model` 参数上限：飞书文本可达 150KB，超长串不交给宿主。 */
+const MAX_REF_CHARS = 200;
+
+/** 一次目录读取的结果：可用条目 + 读取失败的供应商 id。 */
+interface Snapshot {
+  choices: readonly ModelChoice[];
+  failures: readonly string[];
+}
+
 export class ModelCommands {
   readonly #host: ModelCommandHost;
   #choices: readonly ModelChoice[] = [];
   #listedAt = 0;
   #total: number | null = null;
-  #listing: Promise<readonly ModelChoice[]> | null = null;
+  #listing: Promise<Snapshot | null> | null = null;
 
   constructor(host: ModelCommandHost) {
     this.#host = host;
@@ -56,8 +71,9 @@ export class ModelCommands {
 
   /** `/models`：读目录、编号、标出当前项，并记住这次快照。 */
   async list(): Promise<void> {
-    const choices = await this.#snapshot();
-    if (choices === null) return;
+    const snapshot = await this.#snapshot();
+    if (snapshot === null) return;
+    const choices = snapshot.choices;
     if (choices.length === 0) {
       await this.#host.reply('宿主没有可用的模型目录（没有已接入的模型供应商）。');
       return;
@@ -71,19 +87,36 @@ export class ModelCommands {
         : '';
       lines.push(`${index + 1}. ${choice.provider}/${choice.model}${choice.label === choice.model ? '' : `（${choice.label}）`}${mark}`);
     });
+    // 快照截断后当前模型可能不在列表里，此时不会有 ✓；提示一下避免误以为没设。
     const total = this.#total ?? choices.length;
-    if (total > choices.length) lines.push('', `只列了前 ${choices.length} 个，还有 ${total - choices.length} 个未列出。`);
+    if (total > choices.length) {
+      lines.push('', `只列了前 ${choices.length} 个，还有 ${total - choices.length} 个未列出。`);
+      if (current.model !== '' && !choices.some((choice) => choice.model === current.model)) {
+        lines.push(`当前模型 ${current.provider === '' ? '' : `${current.provider}/`}${current.model} 未出现在前 ${choices.length} 个里。`);
+      }
+    }
+    if (snapshot.failures.length > 0) {
+      lines.push('', `另有 ${snapshot.failures.length} 个供应商读取失败（${snapshot.failures.join('、')}），详情见插件日志。`);
+    }
     await this.#host.reply(lines.join('\n'));
   }
 
-  /** `/model`：不带参数看当前项，带参数按序号、`provider/id` 或精确 id 切换。 */
+  /** `/model`：不带参数看当前项；带参数按序号、`provider/id` 或精确 id 切换。 */
   async select(ref: string): Promise<void> {
     const target = ref.trim();
     if (target === '') {
       const current = this.#host.current();
-      await this.#host.reply(current.model === ''
-        ? '还不知道当前模型：先发一条消息，或用 `/models` 列目录后切换。'
-        : `当前模型：${current.provider === '' ? '' : `${current.provider}/`}${current.model}`);
+      if (current.model === '') {
+        await this.#host.reply('还不知道当前模型：先发一条消息，或用 `/models` 列目录后切换。');
+        return;
+      }
+      const model = `${current.provider === '' ? '' : `${current.provider}/`}${current.model}`;
+      const effort = current.reasoningEffort === undefined ? '' : ` · 推理等级 ${current.reasoningEffort}`;
+      await this.#host.reply(`当前模型：${model}${effort}`);
+      return;
+    }
+    if (target.length > MAX_REF_CHARS) {
+      await this.#host.reply(`模型引用太长了（超过 ${MAX_REF_CHARS} 字符）：先发 \`/models\` 用序号切换。`);
       return;
     }
 
@@ -101,58 +134,88 @@ export class ModelCommands {
     const resolved = await this.#resolve(target);
     if (resolved === null) return;
 
+    const effort = this.#host.current().reasoningEffort;
     try {
       const result = await controller.selectModel({
         sessionId: binding.sessionId,
         provider: resolved.provider,
         model: resolved.model,
+        ...(effort === undefined ? {} : { reasoningEffort: effort }),
       });
       const selected = result?.selected;
       const provider = typeof selected?.provider === 'string' && selected.provider !== '' ? selected.provider : resolved.provider;
       const model = typeof selected?.model === 'string' && selected.model !== '' ? selected.model : resolved.model;
-      this.#host.onSelected(provider, model);
+      this.#host.onSelected({ provider, model, ...(effort === undefined ? {} : { reasoningEffort: effort }) });
       await this.#host.reply(`已切换到 ${provider}/${model}。`);
     } catch (error) {
-      const text = error instanceof Error ? error.message : String(error);
-      this.#host.logger?.warn?.('切换模型失败', text);
-      await this.#host.reply(`切换失败：${text}`);
+      // 宿主原文可能带端点与内部路径：只进日志，回飞书的是错误码 + 固定建议。
+      const code = errorCodeOf(error);
+      this.#host.logger?.warn?.('切换模型失败', errorText(error));
+      await this.#host.reply(`切换失败（${code}）：请确认该模型可用，或发 \`/models\` 重新选择。`);
     }
   }
 
-  /** 取一次目录快照；失败时回一条可读原因并返回 null。 */
-  async #snapshot(): Promise<readonly ModelChoice[] | null> {
+  /** 取一次目录快照；完全读不到时回一条可读原因并返回 null。 */
+  async #snapshot(): Promise<Snapshot | null> {
     if (this.#listing !== null) return this.#listing;
     const catalog = this.#host.catalog();
     if (catalog === null) {
       await this.#host.reply('宿主没有模型服务，无法列出或切换模型。');
       return null;
     }
+
     this.#listing = (async () => {
+      let providers: string[];
+      try {
+        providers = catalog.listProviders().flatMap((provider) => {
+          const id = typeof provider?.id === 'string' ? provider.id.trim() : '';
+          return id === '' ? [] : [id];
+        });
+      } catch (error) {
+        this.#host.logger?.warn?.('读取模型供应商目录失败', errorText(error));
+        await this.#host.reply('读取模型目录失败：宿主没有返回可用的供应商列表。');
+        return null;
+      }
+      if (providers.length === 0) {
+        await this.#host.reply('宿主没有可用的模型目录（没有已接入的模型供应商）。');
+        return null;
+      }
+
+      // 并行读：一个供应商超时/报错不拖住其它，也不会串行叠成 N×超时。
+      const settled = await Promise.allSettled(providers.map(async (id) => ({
+        id,
+        models: await withTimeout(catalog.listModels(id), this.#host.timeoutMs ?? 8_000),
+      })));
+
       const choices: ModelChoice[] = [];
-      let total = 0;
       const failures: string[] = [];
-      for (const provider of catalog.listProviders()) {
-        const id = typeof provider?.id === 'string' ? provider.id : '';
-        if (id === '') continue;
-        try {
-          const models = await withTimeout(catalog.listModels(id), this.#host.timeoutMs ?? 10_000);
-          for (const entry of models) {
-            const model = typeof entry?.id === 'string' ? entry.id : '';
-            if (model === '') continue;
-            total += 1;
-            if (choices.length >= MAX_CHOICES) continue;
-            const name = typeof entry.name === 'string' && entry.name.trim() !== '' ? entry.name.trim() : model;
-            choices.push({ provider: id, model, label: name });
-          }
-        } catch (error) {
-          failures.push(`${id}（${error instanceof Error ? error.message : String(error)}）`);
+      let total = 0;
+      for (const [index, outcome] of settled.entries()) {
+        const provider = providers[index]!;
+        if (outcome.status === 'rejected') {
+          failures.push(provider);
+          this.#host.logger?.debug?.('模型目录读取失败', `${provider}：${errorText(outcome.reason)}`);
+          continue;
+        }
+        for (const entry of outcome.value.models) {
+          const model = typeof entry?.id === 'string' ? entry.id.trim() : '';
+          if (model === '') continue;
+          total += 1;
+          if (choices.length >= MAX_CHOICES) continue;
+          const name = typeof entry.name === 'string' && entry.name.trim() !== '' ? entry.name.trim() : model;
+          choices.push({ provider, model, label: name });
         }
       }
+
       this.#choices = choices;
       this.#listedAt = (this.#host.now ?? Date.now)();
       this.#total = total;
-      if (failures.length > 0) this.#host.logger?.debug?.('部分模型目录读取失败', failures.join('；'));
-      return choices;
+
+      if (failures.length > 0 && failures.length === providers.length) {
+        await this.#host.reply(`模型目录读取失败：${failures.length} 个供应商都没有返回结果（详情见插件日志）。`);
+        return null;
+      }
+      return { choices, failures };
     })().finally(() => {
       this.#listing = null;
     });
@@ -178,24 +241,42 @@ export class ModelCommands {
       return { provider: choice.provider, model: choice.model };
     }
 
+    const providers = new Set(this.#choices.map((choice) => choice.provider));
     const slash = target.indexOf('/');
-    if (slash > 0 && slash < target.length - 1) {
+    // 模型 id 本身可能含 `/`：只有首段确实是已知供应商时才当 `provider/id` 拆。
+    if (slash > 0 && slash < target.length - 1 && fresh && providers.has(target.slice(0, slash))) {
       return { provider: target.slice(0, slash), model: target.slice(slash + 1) };
     }
-
-    if (!fresh) {
-      await this.#host.reply('找不到这个模型：先发 `/models` 看列表，或写成 `provider/模型ID`。');
-      return null;
+    if (fresh) {
+      const hits = this.#choices.filter((choice) => choice.model === target);
+      if (hits.length === 1) return { provider: hits[0]!.provider, model: hits[0]!.model };
+      if (hits.length > 1) {
+        await this.#host.reply('这个模型 ID 在多个供应商下都有：请写成 `provider/模型ID`，或用 `/models` 里的序号。');
+        return null;
+      }
     }
-    const hits = this.#choices.filter((choice) => choice.model === target);
-    if (hits.length === 1) return { provider: hits[0]!.provider, model: hits[0]!.model };
-    if (hits.length > 1) {
-      await this.#host.reply('这个模型 ID 在多个供应商下都有：请写成 `provider/模型ID`，或用 `/models` 里的序号。');
-      return null;
+    // 显式写 `provider/id`（供应商不在快照里也允许）：交给宿主校验。
+    if (slash > 0 && slash < target.length - 1) {
+      return { provider: target.slice(0, slash), model: target.slice(slash + 1) };
     }
     await this.#host.reply('找不到这个模型：先发 `/models` 看列表，或写成 `provider/模型ID`。');
     return null;
   }
+}
+
+function errorCodeOf(error: unknown): string {
+  if (error !== null && typeof error === 'object') {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === 'string' && code !== '') return code;
+    if (typeof code === 'number') return String(code);
+    const message = (error as { message?: unknown }).message;
+    if (typeof message === 'string' && message !== '') return message.slice(0, 80);
+  }
+  return 'unknown';
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
