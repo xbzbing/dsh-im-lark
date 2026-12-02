@@ -20,7 +20,7 @@ test('应用信息：查 me 的 scopes，过滤空 scope，保留描述与等级
                   app: {
                     app_id: 'cli_test',
                     scopes: [
-                      { scope: 'im:message:send_as_bot', description: '发消息', level: 1 },
+                      { scope: 'im:message:send_as_bot', description: '发消息', level: 1, token_types: ['TENANT'] },
                       { scope: '', description: '空', level: 1 },
                       { description: '缺 scope', level: 2 },
                     ],
@@ -37,7 +37,9 @@ test('应用信息：查 me 的 scopes，过滤空 scope，保留描述与等级
   const result = await api.getScopes();
   assert.deepEqual(payload, { path: { app_id: 'me' }, params: { lang: 'zh_cn' } });
   assert.equal(result.appId, 'cli_test');
-  assert.deepEqual(result.scopes, [{ scope: 'im:message:send_as_bot', description: '发消息', level: 1 }]);
+  assert.deepEqual(result.scopes, [
+    { scope: 'im:message:send_as_bot', description: '发消息', level: 1, tokenTypes: ['tenant'] },
+  ]);
 });
 
 test('应用信息：业务错误码抛 LarkFailure；未装配时明确失败', async () => {

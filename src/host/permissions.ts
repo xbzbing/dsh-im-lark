@@ -63,15 +63,29 @@ const TOOL_SCOPES: Readonly<Record<AgentToolName, readonly (readonly string[])[]
   lark_send_message: [['im:message:send_as_bot']],
   lark_send_image: [['im:message:send_as_bot'], ['im:resource']],
   lark_send_file: [['im:message:send_as_bot'], ['im:resource']],
-  lark_doc_read: [
-    ['docx:document:readonly', 'docx:document'],
-    ['wiki:node:read', 'wiki:wiki:readonly', 'wiki:wiki'],
-  ],
+  // wiki scope 只在解析 `/wiki/` 链接时用得到，而注册期不知道模型会传什么链接：
+  // 把它写进「与」会让只有 docx 读权限的应用永远注册不到这个工具（ADR-0013）。
+  // 缺 wiki scope 时由调用期的错误文案提示。
+  lark_doc_read: [['docx:document:readonly', 'docx:document']],
   lark_doc_create: [['docx:document', 'docx:document:create'], ['docx:document.block:convert']],
   lark_doc_append: [['docx:document:write_only', 'docx:document'], ['docx:document.block:convert']],
   lark_doc_update: [['docx:document:write_only', 'docx:document']],
   lark_doc_delete: [['drive:drive', 'space:document:delete']],
 });
+
+/**
+ * 只保留应用身份能用的 scope。
+ *
+ * 本插件全程 `tenant_access_token`；`token_types` 只含 `user` 的 scope 出现在列表里
+ * 也调不通，算进「已授权」会让工具一调就 403。字段缺失时按未知处理、不拦。
+ */
+export function tenantUsableScopes(scopes: readonly LarkAppScope[]): LarkAppScope[] {
+  return scopes.filter((item) => {
+    const types = item.tokenTypes;
+    if (types === undefined || types.length === 0) return true;
+    return types.includes('tenant');
+  });
+}
 
 /** 当前 scope 集合能支撑的工具；保持固定顺序，面板与注册表都稳定。 */
 export function allowedTools(scopes: Iterable<string>): AgentToolName[] {
@@ -97,6 +111,16 @@ export const INITIAL_PERMISSION_STATE: PermissionState = Object.freeze({
   tools: [...AGENT_TOOL_NAMES],
   checkedAt: null,
 });
+
+/**
+ * 接入开关由关变开时是否要补读权限。
+ *
+ * 纯设置变化不会触发连接重建（`onChange`），而权限只在建 stack 时读过一次，
+ * 不补读就会一直停在「未读取、工具全量兜底」。
+ */
+export function shouldRefreshPermissions(previous: boolean | null, next: boolean): boolean {
+  return previous === false && next;
+}
 
 /** 平台错误 → 面板文案；不把 App ID / Secret / 堆栈带出去。 */
 export function describePermissionError(error: unknown): string {
@@ -162,11 +186,12 @@ export class PermissionRegistry {
       if (result.appId !== undefined && result.appId !== appId) {
         throw new LarkFailure({ kind: 'other', message: '应用信息与当前绑定不一致' });
       }
-      // 工具判定用完整 scope 列表；面板只保留本期相关的两类。
-      const scopes = relevantPermissionScopes(result.scopes);
+      // 工具判定与面板都只看应用身份能用的部分。
+      const usable = tenantUsableScopes(result.scopes);
+      const scopes = relevantPermissionScopes(usable);
       const next: PermissionState = {
         scopes,
-        tools: allowedTools(result.scopes.map((item) => item.scope)),
+        tools: allowedTools(usable.map((item) => item.scope)),
         checkedAt: Date.now(),
       };
       this.#set(next);
@@ -196,5 +221,42 @@ export class PermissionRegistry {
         this.#onListenerError?.(error);
       }
     }
+  }
+}
+
+export interface PermissionTarget {
+  appInfo: LarkAppInfoApi;
+  appId: string;
+}
+
+/**
+ * 权限读取的并发去重。
+ *
+ * 启用开关与连接建立都会触发一次读取；共用同一份在途请求，避免把
+ * `application/v6/applications/me` 打成并发高峰。目标随时可空（未绑凭据/已拆除）。
+ */
+export class PermissionRefresher {
+  readonly #registry: PermissionRegistry;
+  readonly #target: () => PermissionTarget | null;
+  #pending: Promise<void> | null = null;
+
+  constructor(registry: PermissionRegistry, target: () => PermissionTarget | null) {
+    this.#registry = registry;
+    this.#target = target;
+  }
+
+  run(): Promise<void> {
+    if (this.#pending !== null) return this.#pending;
+    const target = this.#target();
+    if (target === null) return Promise.resolve();
+    const task = (async () => {
+      try {
+        await this.#registry.refresh(target.appInfo, target.appId);
+      } finally {
+        this.#pending = null;
+      }
+    })();
+    this.#pending = task;
+    return task;
   }
 }

@@ -27,6 +27,13 @@ export interface LarkAppScope {
   description: string;
   /** 1 普通、2 高级、3 超敏感；0 未知。 */
   level: number;
+  /**
+   * 这个 scope 能用哪种 token 调用：`tenant` / `user`。
+   *
+   * 本插件只有应用身份（tenant token），`user` 专属 scope 即使出现在列表里也调不通；
+   * 平台不返回该字段时保留 undefined，调用方按「未知，不拦」处理。
+   */
+  tokenTypes?: string[];
 }
 
 export interface LarkAppScopes {
@@ -89,6 +96,13 @@ export function createSdkLarkAppInfoApi(input: { client: SdkAppInfoClientLike })
           scope: typeof item.scope === 'string' ? item.scope : '',
           description: typeof item.description === 'string' ? item.description : '',
           level: typeof item.level === 'number' ? item.level : 0,
+          ...(Array.isArray(item.token_types)
+            ? {
+                tokenTypes: item.token_types
+                  .filter((token): token is string => typeof token === 'string' && token !== '')
+                  .map((token) => token.toLowerCase()),
+              }
+            : {}),
         }))
         .filter((item) => item.scope !== '');
       return { ...(appId === undefined ? {} : { appId }), scopes };
