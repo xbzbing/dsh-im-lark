@@ -10,6 +10,7 @@
  * 直接来自桥契约的 `commands()`，拿不到就不接管面板（不删任何东西）。
  */
 
+import { errorDetail } from './host-context.ts';
 import type { LarkLogger } from './lark/connection.ts';
 import type { LarkCredentials } from './lark/types.ts';
 import { syncSlashPanel } from './slash-panel.ts';
@@ -95,7 +96,7 @@ export class SlashPanelRunner {
   schedule(): void {
     const app = this.#app;
     if (app === null) return;
-    const commands = this.#options.commands();
+    const commands = this.#commands();
     if (commands.length === 0) return;
     const key = keyOf(app, commands);
     if (key === this.#aligned) return;
@@ -104,7 +105,12 @@ export class SlashPanelRunner {
       return;
     }
 
-    this.#inflight = this.#run(app, commands, key).finally(() => {
+    this.#inflight = this.#run(app, commands, key)
+      .catch((error: unknown) => {
+        // syncSlashPanel 自己吞错误；这里兜住注入实现的意外抛错，别变 unhandled。
+        this.#options.logger?.warn?.('指令面板：同步异常', errorDetail(error));
+      })
+      .finally(() => {
       this.#inflight = null;
       if (!this.#pending) return;
       this.#pending = false;
@@ -120,6 +126,16 @@ export class SlashPanelRunner {
   /** 最近一次同步结果（面板展示/排查用）；没跑过为 null。 */
   lastResult(): SyncPanelResult | null {
     return this.#lastResult;
+  }
+
+  /** 读清单；宿主回调抛错时退化成「不接管」，不把设置保存或启动流程带崩。 */
+  #commands(): readonly SlashCommandSpec[] {
+    try {
+      return this.#options.commands();
+    } catch (error) {
+      this.#options.logger?.warn?.('读取指令面板清单失败，本次不同步', errorDetail(error));
+      return [];
+    }
   }
 
   async #run(app: LarkCredentials, commands: readonly SlashCommandSpec[], key: string): Promise<void> {
