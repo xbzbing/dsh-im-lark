@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile, writeFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
 import { createLarkBridge } from '../../src/host/bridge.ts';
@@ -6,11 +7,13 @@ import { InboundPipeline } from '../../src/host/inbound-pipeline.ts';
 import type { LarkApi } from '../../src/host/lark/api.ts';
 import type { LarkBridge } from '../../src/host/bridge.ts';
 import type { BridgeHandle, OwnerMessageDraft } from '../../src/host/protocol.ts';
+import { withTempDir } from './helpers/temp.ts';
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
 
 interface SetupOptions {
   features?: string[];
+  mediaDir?: () => string | undefined;
   ownerOpenId?: string;
   typing?: boolean;
   imageBytes?: Uint8Array;
@@ -94,6 +97,7 @@ function setup(options: SetupOptions = {}) {
     markDone,
     ...(options.ownerOpenId === undefined ? {} : { ownerOpenId: () => options.ownerOpenId }),
     features: () => options.features ?? [],
+    ...(options.mediaDir === undefined ? {} : { mediaDir: options.mediaDir }),
     ...(options.isOwner === undefined ? {} : { isOwner: options.isOwner }),
     ...(options.claimCard === undefined ? {} : { claimCard: options.claimCard }),
     ...(options.claim === undefined ? {} : { claim: options.claim }),
@@ -329,6 +333,71 @@ test('流水线：文件保留叶子名与可选的 media-type', async () => {
   const file = received[0]!.files![0]!;
   assert.equal(file.name, '日志.txt');
   assert.equal(file.mediaType, 'text/plain');
+});
+
+test('流水线：图片保存到工作区，草稿里带上可读路径', async () => {
+  await withTempDir(async (dir) => {
+    const { pipeline, received } = setup({
+      features: ['owner-images'],
+      mediaDir: () => dir.path,
+    });
+    pipeline.handleMessage(
+      messageEvent({ messageType: 'image', content: JSON.stringify({ image_key: 'img_1' }) }),
+    );
+    await pipeline.drain();
+
+    const draft = received[0]!;
+    assert.match(draft.text, /附件已保存到工作区/);
+    const path = draft.text.match(/图片：(.+)/)?.[1]?.trim();
+    assert.notEqual(path, undefined);
+    assert.equal(path!.startsWith(`${dir.path}/inbox/`), true);
+    assert.notEqual(draft.platformMessageId, undefined);
+    assert.equal(path!.includes(draft.platformMessageId!), true);
+    assert.deepEqual(await readFile(path!), Buffer.from(PNG));
+    assert.equal(draft.images?.length, 1, '协议字段仍然保留，模型能看图时优先用字节');
+  });
+});
+
+test('流水线：文件保存到工作区，草稿里带上路径', async () => {
+  await withTempDir(async (dir) => {
+    const { pipeline, received } = setup({
+      features: ['owner-files'],
+      mediaDir: () => dir.path,
+    });
+    pipeline.handleMessage(
+      messageEvent({
+        messageType: 'file',
+        content: JSON.stringify({ file_key: 'file_1', file_name: '报告.txt' }),
+      }),
+    );
+    await pipeline.drain();
+
+    const draft = received[0]!;
+    const path = draft.text.match(/文件：(.+)/)?.[1]?.trim();
+    assert.notEqual(path, undefined);
+    assert.equal(path!.endsWith('/报告.txt'), true);
+    assert.deepEqual(await readFile(path!), Buffer.from(PNG));
+  });
+});
+
+test('流水线：落盘目录不可写时补一句说明，消息照常交付', async () => {
+  await withTempDir(async (dir) => {
+    const blocked = dir.at('blocked');
+    await writeFile(blocked, 'not a directory');
+
+    const { pipeline, received } = setup({
+      features: ['owner-images'],
+      mediaDir: () => blocked,
+    });
+    pipeline.handleMessage(
+      messageEvent({ messageType: 'image', content: JSON.stringify({ image_key: 'img_1' }) }),
+    );
+    await pipeline.drain();
+
+    assert.equal(received.length, 1);
+    assert.match(received[0]!.text, /保存到工作区失败/);
+    assert.equal(received[0]!.images?.length, 1);
+  });
 });
 
 test('流水线：暂不支持的消息变成一句可回复的提示', async () => {

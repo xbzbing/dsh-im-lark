@@ -17,7 +17,7 @@ The two modes are mutually exclusive: the core is used only when "Use my super a
 
 ## Features
 
-- **Inbound**: text, rich text, images, files; voice, video and stickers get an explicit notice instead of being dropped silently
+- **Inbound**: text, rich text, images and files; images and files are saved to the session workspace and their local paths are included in the message; voice, video and stickers get an explicit notice instead of being dropped silently
 - **Outbound**: Markdown cards, images and files; long answers are split by both character count and card size limits
 - **Quoted replies**: answers quote the message that triggered them, in DMs and groups alike
 - **Processing feedback**: an incoming message gets a `Get` reaction first; `DONE` is added to the original message only after the answer is actually delivered, and the two stay side by side. Being queued is not completion (the core queues the message and runs the task asynchronously). In core mode the plugin follows the core's `completes` markers (stall notices, dispatch receipts and transfer confirmations never carry them; cancelled, failed, approval-rejected or token-limit-truncated rounds do not carry them either, because they have no normal answer; older cores do not send them at all). Standalone mode aligns reactions per turn, and reminder answers are marked at settlement time (when only some questions are answered the reminder is still waiting, so no `DONE`). On failure only `Get` remains — never a false "done". Each message is marked once. Feishu has no official "typing" API
@@ -152,8 +152,8 @@ categories are not shown in this card.
 > on a scratch document, which was then cleaned up. If reading permissions fails, the full tool set is
 > still used as a fallback.
 
-This phase covers chat sending and cloud-document operations only. Group management, message management,
-inbound files, sheets/bitable, wiki, calendar and similar capabilities are out of scope; see
+This phase covers chat sending, inbound images/files and cloud-document operations. Group management,
+message management, sheets/bitable, wiki, calendar and similar capabilities are out of scope; see
 [`docs/design/一期范围与后续能力.md`](docs/design/一期范围与后续能力.md) for the follow-up plan.
 
 ## Standalone commands
@@ -182,7 +182,8 @@ The recipient is always the "owner": in standalone mode the first person who DMs
 ## Scope notes
 
 - Standalone: while a question or tool approval is waiting for the owner, the plugin sends a Feishu reminder (delay configurable): single questions with options are answered by tapping the card; multi-question, approval and free-form input still use text (reply with a number or the option text). Long-task completion reminders remain the core's job.
-- Standalone: received files only get a notice; their contents are not fed into the session. Images are attached as input.
+- Standalone: images are attached as input; both images and files are first saved to the workspace and their local paths are included in the message. File contents are not forwarded as input directly, but the model can read them by path.
+- Core mode saves images/files to the workspace and includes their paths too; images are also passed to the core through the protocol. A model that supports images sees them directly; otherwise the paths are available for follow-up tools.
 - In core mode `DONE` first translates the inbound `messageId` from the core into a platform message id; that table keeps only the latest 500 entries (bounded to avoid unbounded memory): after a plugin restart, or when a message is reported complete more than 500 inbound messages later, the id cannot be resolved and no `DONE` is added — this only affects the completion reaction, never answer delivery.
 - IM cards carry a whole group of questions (protocol limit: 10) in one submission, so a prompt never splits into several cards and never leaves a card that looks clickable but can never be completed. Approvals still go back to the Web UI; beyond 200 components or 28 KB the delivery degrades to a plain-text card that still lists the questions and options.
 

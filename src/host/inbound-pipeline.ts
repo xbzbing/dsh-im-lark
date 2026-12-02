@@ -6,7 +6,8 @@
  * 个会话里的消息要按到达顺序交给核心，并发反而会让「先问后答」错位。
  *
  * 媒体只为主人下载：核心声明了 `owner-images` / `owner-files` 才带字节，否则只
- * 保留文字，避免为一个没接核心的部署白白拉几十兆。
+ * 保留文字，避免为一个没接核心的部署白白拉几十兆。下载成功后顺手落盘到工作区，
+ * 消息里带上路径，模型不能直接看图时还能按路径处理。
  */
 
 import { MAX_FILE_BYTES, MAX_FILES_BYTES, MAX_IMAGE_BYTES, OWNER_FILES_MAX, OWNER_IMAGES_MAX } from '../shared/limits.ts';
@@ -15,6 +16,8 @@ import type { LarkLogger } from './lark/connection.ts';
 import type { LarkCardAction, LarkInboundMessage } from './lark/types.ts';
 import type { InboundBody, InboundFileRef, InboundImageRef } from './inbound.ts';
 import { parseCardAction, parseMessageEvent } from './inbound.ts';
+import { saveInboundMedia } from './inbound-media.ts';
+import type { SavedInboundMedia } from './inbound-media.ts';
 import type { LarkBridge } from './bridge.ts';
 import type { AcceptResult, OwnerFile, OwnerImage, OwnerMessageDraft } from './protocol.ts';
 import type { ClaimOutcome } from './claim.ts';
@@ -40,6 +43,8 @@ export interface InboundPipelineOptions {
   ownerOpenId?: () => string | undefined;
   /** 核心声明的可选能力，决定要不要下载图片/文件。 */
   features?: () => readonly string[];
+  /** 入站附件落盘目录（会话工作区）；不提供时只走协议字段。 */
+  mediaDir?: () => string | undefined;
   /** 核心的 owner 判定（features 含 owner-lookup 时）：明确为 false 就不为这条消息下载媒体。 */
   isOwner?: (sender: string) => boolean | undefined;
   /** 核心确认主人后回调：入口据此镜像 owner.json，供 `/lark` 与 CLI 主动发送。 */
@@ -73,6 +78,7 @@ export class InboundPipeline {
   readonly #botOpenId: () => string | undefined;
   readonly #ownerOpenId: () => string | undefined;
   readonly #features: () => readonly string[];
+  readonly #mediaDir: (() => string | undefined) | undefined;
   readonly #isOwner: ((sender: string) => boolean | undefined) | undefined;
   readonly #onOwner: ((sender: string, chatId: string, chatType: 'p2p' | 'group') => void) | undefined;
   readonly #now: () => number;
@@ -91,6 +97,7 @@ export class InboundPipeline {
     this.#botOpenId = options.botOpenId ?? (() => undefined);
     this.#ownerOpenId = options.ownerOpenId ?? (() => undefined);
     this.#features = options.features ?? (() => []);
+    this.#mediaDir = options.mediaDir;
     this.#isOwner = options.isOwner;
     this.#onOwner = options.onOwner;
     this.#now = options.now ?? Date.now;
@@ -237,7 +244,21 @@ export class InboundPipeline {
 
     const images = canImages ? await this.#downloadImages(message, body.images, notes) : [];
     const files = canFiles ? await this.#downloadFiles(message, body.files, notes) : [];
-    if (notes.length > 0) text = [text, ...notes].filter((part) => part !== '').join('\n\n');
+    const saved = await this.#saveMedia(message, images, files);
+    const extras: string[] = [];
+    if (saved !== undefined && saved.images.length + saved.files.length > 0) {
+      const paths = [
+        ...saved.images.map((path) => `图片：${path}`),
+        ...saved.files.map((path) => `文件：${path}`),
+      ];
+      extras.push(`（附件已保存到工作区：\n${paths.join('\n')}\n）`);
+    }
+    if (saved !== undefined && saved.failed > 0) {
+      extras.push('（有附件保存到工作区失败）');
+    }
+    extras.push(...notes);
+    // 说明放在正文前面：正文超长被截断时，附件路径与失败原因不能跟着被切掉。
+    if (extras.length > 0) text = [extras.join('\n\n'), text].filter((part) => part !== '').join('\n\n');
 
     if (text === '' && images.length === 0 && files.length === 0) return null;
 
@@ -252,6 +273,28 @@ export class InboundPipeline {
       ...(images.length === 0 ? {} : { images }),
       ...(files.length === 0 ? {} : { files }),
     };
+  }
+
+  async #saveMedia(
+    message: LarkInboundMessage,
+    images: readonly OwnerImage[],
+    files: readonly OwnerFile[],
+  ): Promise<SavedInboundMedia | undefined> {
+    if (images.length === 0 && files.length === 0) return undefined;
+    const dir = this.#mediaDir?.();
+    if (dir === undefined || dir.trim() === '') return undefined;
+    try {
+      return await saveInboundMedia({
+        dir,
+        messageId: message.messageId,
+        images,
+        files,
+        logger: this.#logger,
+      });
+    } catch (error) {
+      this.#logger.warn?.('入站附件保存失败', error instanceof Error ? error.message : String(error));
+      return { images: [], files: [], failed: images.length + files.length };
+    }
   }
 
   async #downloadImages(message: LarkInboundMessage, refs: readonly InboundImageRef[], notes: string[]): Promise<OwnerImage[]> {

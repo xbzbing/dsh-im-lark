@@ -42,6 +42,8 @@ export interface LarkStackOptions {
   botOpenId?: () => string | undefined;
   ownerOpenId?: () => string | undefined;
   features?: () => readonly string[];
+  /** 入站附件落盘目录（会话工作区）；不提供时只走协议字段。 */
+  mediaDir?: () => string;
   isOwner?: (sender: string) => boolean | undefined;
   onOwner?: (sender: string, chatId: string, chatType: 'p2p' | 'group') => void;
   /** 当前设置（独立模式要读排队方式与状态行开关）。 */
@@ -177,6 +179,7 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
     ...(options.botOpenId === undefined ? {} : { botOpenId: options.botOpenId }),
     ...(options.ownerOpenId === undefined ? {} : { ownerOpenId: options.ownerOpenId }),
     ...(options.features === undefined ? {} : { features: options.features }),
+    ...(options.mediaDir === undefined ? {} : { mediaDir: options.mediaDir }),
     ...(options.isOwner === undefined ? {} : { isOwner: options.isOwner }),
     ...(options.onOwner === undefined ? {} : { onOwner: options.onOwner }),
     ...(options.claim === undefined ? {} : { claim: options.claim }),

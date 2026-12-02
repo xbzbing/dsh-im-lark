@@ -184,6 +184,7 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
       },
       botOpenId: () => botOpenId,
       ownerOpenId: () => owners.peek()?.openId,
+      mediaDir: () => workspaces.pathOf(settings.current.directWorkspaceId),
       chatFor: (sender) => {
         const owner = owners.peek();
         return owner !== null && owner.openId === sender ? owner.chatId : undefined;

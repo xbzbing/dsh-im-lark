@@ -72,6 +72,17 @@ export class Workspaces {
     return this.#defaultId;
   }
 
+  /** 入站附件默认落点：会话工作区根目录。 */
+  get dir(): string {
+    return this.#dir;
+  }
+
+  /** 按工作区 id 找路径；找不到或宿主没提供 workspace 服务时退回默认目录。 */
+  pathOf(id: string): string {
+    if (id === '') return this.#dir;
+    return this.catalog().items.find((workspace) => workspace.id === id)?.path || this.#dir;
+  }
+
   /** 面板的候选列表；读失败时带上原因，让面板能说清楚为什么选不了。 */
   catalog(): WorkspaceCatalog {
     const registry = this.#registry;
