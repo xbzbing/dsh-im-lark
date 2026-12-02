@@ -39,6 +39,9 @@ export interface ResolvedDocTarget {
 /** 单次读回给模型的正文上限：再长就截断，避免一次工具结果撑爆上下文。 */
 const MAX_READ_CHARS = 20_000;
 
+/** 块列表同样要有预算：500 个块可能比正文大好几倍，只限条数挡不住。 */
+const MAX_BLOCK_CHARS = 20_000;
+
 /** 解析用户给的文档 URL 或 token；URL 只认 `/docx/` 与 `/wiki/`。 */
 export function parseDocTarget(input: string): DocTarget {
   const value = input.trim();
@@ -71,7 +74,16 @@ export function parseDocTarget(input: string): DocTarget {
 export async function resolveDocTarget(api: LarkDocsApi, target: DocTarget): Promise<ResolvedDocTarget> {
   if (target.kind === 'docx') return { documentId: target.token };
 
-  const node = await api.resolveWikiNode({ token: target.token });
+  let node;
+  try {
+    node = await api.resolveWikiNode({ token: target.token });
+  } catch (error) {
+    // 只有解析 /wiki/ 链接才需要 wiki scope，注册期无法预知，所以在这里补一句可操作提示。
+    if (error instanceof LarkFailure && (error.kind === 'forbidden' || error.status === 403)) {
+      throw new Error('解析 wiki 节点需要 wiki:node:read（或 wiki:wiki:readonly），并在开发者后台发布版本');
+    }
+    throw error;
+  }
   if (node.objType !== 'docx') {
     throw new Error(`只支持新版文档（docx），这个知识库节点是 ${node.objType}`);
   }
@@ -112,7 +124,19 @@ export async function readDocument(input: {
 
   if (input.includeBlocks === true) {
     const listed = await listAllBlocks(input.api, resolved.documentId);
-    result.blocks = listed.blocks.map(simplifyBlock);
+    // 按序列化后的字符数累计；第一条无论多大都保留，别返回空列表。
+    const blocks: Array<ReturnType<typeof simplifyBlock>> = [];
+    let chars = 0;
+    for (const block of listed.blocks.map(simplifyBlock)) {
+      const size = JSON.stringify(block).length + 1;
+      if (blocks.length > 0 && chars + size > MAX_BLOCK_CHARS) {
+        result.truncated = true;
+        break;
+      }
+      chars += size;
+      blocks.push(block);
+    }
+    result.blocks = blocks;
     if (listed.truncated) result.truncated = true;
   }
   return result;

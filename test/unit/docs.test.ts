@@ -183,6 +183,34 @@ test('读文档：include_blocks 返回块列表；wiki 非 docx 拒绝', async 
   );
 });
 
+test('读文档：块列表按字符预算截断，不把整篇塞进上下文', async () => {
+  const longText = 'x'.repeat(2_000);
+  const api = fakeApi({
+    async getDocument({ documentId }) {
+      return { documentId, title: '大文档' };
+    },
+    async rawContent() {
+      return '正文';
+    },
+    async listBlocks() {
+      return {
+        blocks: Array.from({ length: 40 }, (_, index) => ({
+          block_id: `b${index}`,
+          block_type: 2,
+          text: { elements: [{ text_run: { content: longText } }] },
+        })),
+        hasMore: false,
+      };
+    },
+  });
+  const doc = await readDocument({ api, target: { kind: 'docx', token: 'doxcnBig' }, includeBlocks: true });
+
+  assert.equal(doc.truncated, true);
+  assert.equal(doc.blocks!.length < 40, true);
+  const chars = doc.blocks!.reduce((sum, block) => sum + JSON.stringify(block).length + 1, 0);
+  assert.equal(chars <= 20_000, true);
+});
+
 test('创建文档：写块、加协作者、从文件列表补链接', async () => {
   let inserted = 0;
   let shared = 0;
