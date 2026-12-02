@@ -337,7 +337,8 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
       () => () => {
         if (service === injected) service = undefined;
         runtime.setCoreAvailable(false);
-        routing.dispose();
+        // 核心卸载后独立模式已生效：按当前模式重排面板（dispose 不碰面板）。
+        routing.apply();
       },
       'dsh-im-lark: 核心撤销',
     );

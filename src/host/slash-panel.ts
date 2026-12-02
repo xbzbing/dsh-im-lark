@@ -38,6 +38,13 @@ export const SLASH_COMMANDS: readonly SlashCommandSpec[] = [
   { command: 'help', zh: '命令说明', en: 'Show help', icon: 'promptword_outlined' },
 ];
 
+/** 核心模式的命令名（`dsh-my-superagent` 的 `COMMANDS`）。只用于「清理另一套清单」，
+ * 不用于创建；核心实际命令表仍以 `bridge.commands()` 为准，拿不到就用这份兜底。 */
+const CORE_COMMANDS: readonly string[] = [
+  'help', 'pair', 'status', 'sessions', 'new', 'compact', 'send', 'trace',
+  'stop', 'quiet', 'intents', 'weekly', 'daily',
+];
+
 /**
  * 旧桥 dsh-im 注册过、本插件不实现的指令名（2026-11-21 那批 31 条减去与本插件
  * 同名的 7 条）。留在面板里点了会当普通文本发给模型，所以同步时删掉。
@@ -119,10 +126,19 @@ export async function syncSlashPanel(options: SyncPanelOptions): Promise<SyncPan
 
   const wanted = options.commands;
   const wantedName = new Set(wanted.map((entry) => entry.command));
-  // 名字同时出现在「期望清单」与「旧桥遗留」时以期望清单为准：核心模式要保留
-  // 核心自己的 `/compact`、`/clear`，不能按旧桥遗留删掉。
+  // 名字同时出现在「期望清单」与其它名单时以期望清单为准：核心模式要保留核心自己的
+  // `/compact`，独立模式要保留 `/models`。
   const legacyName = new Set(LEGACY.filter((name) => !wantedName.has(name)));
-  const managed = (item: RemoteSlashCommand): boolean => wantedName.has(item.command) || legacyName.has(item.command);
+  // 「可管理集合」要覆盖两套模式与旧桥：否则从独立模式切到核心后，`/switch`、
+  // `/queue`、`/models`、`/model` 会留在面板里（核心不认），反向也会留下核心专属
+  // 命令。这里不依赖进程内记忆，重启后同样能清掉。
+  const ownedName = new Set([
+    ...wantedName,
+    ...SLASH_COMMANDS.map((entry) => entry.command),
+    ...CORE_COMMANDS,
+    ...legacyName,
+  ]);
+  const managed = (item: RemoteSlashCommand): boolean => ownedName.has(item.command);
 
   /**
    * 是否必须重建。面板只有「按创建时间倒序」一种顺序，改顺序/改文案/清遗留都只能
@@ -149,9 +165,8 @@ export async function syncSlashPanel(options: SyncPanelOptions): Promise<SyncPan
     if (item.icon !== '' && item.icon !== target.icon) stale = true;
   }
   const legacy = managedItems.some((item) => legacyName.has(item.command));
-  const inOrder = firstSeen.filter((name) => !legacyName.has(name)).every(
-    (name, index) => name === wanted[index]?.command,
-  ) && firstSeen.filter((name) => !legacyName.has(name)).length === wanted.length;
+  const inOrder = firstSeen.every((name, index) => name === wanted[index]?.command)
+    && firstSeen.length === wanted.length;
   if (!legacy && !duplicate && !stale && inOrder) {
     return { ...result, ok: true };
   }
@@ -193,7 +208,11 @@ export async function syncSlashPanel(options: SyncPanelOptions): Promise<SyncPan
   // 最后一次复核：并发的另一个实例可能刚删/建过，以平台现状为准。
   try {
     const final = await client.list();
-    result.ok = matches(final, wanted, legacyName);
+    result.ok = matches(final, wanted, ownedName);
+    if (!result.ok) {
+      result.error = '复核后面板仍未对齐（可能有并发实例或平台拒绝）';
+      logger.warn?.('指令面板：复核未对齐，下次触发会重试', result.error);
+    }
   } catch (error) {
     const text = redact(errorDetail(error));
     result.error = text;
@@ -206,9 +225,11 @@ export async function syncSlashPanel(options: SyncPanelOptions): Promise<SyncPan
   return result;
 }
 
-/** 平台现状是否恰好是期望：本插件条目顺序、描述、图标都对，且没有旧桥遗留。 */
-function matches(current: readonly RemoteSlashCommand[], wanted: readonly SlashCommandSpec[], legacy: ReadonlySet<string>): boolean {
-  if (current.some((item) => legacy.has(item.command))) return false;
+/** 平台现状是否恰好是期望：本插件条目顺序、描述、图标都对，且没有另一套清单/遗留。 */
+function matches(current: readonly RemoteSlashCommand[], wanted: readonly SlashCommandSpec[], owned: ReadonlySet<string>): boolean {
+  if (current.some((item) => owned.has(item.command) && !wanted.some((entry) => entry.command === item.command))) {
+    return false;
+  }
   const ours = current.filter((item) => wanted.some((entry) => entry.command === item.command));
   if (ours.length !== wanted.length) return false;
   return ours.every((item, index) => {

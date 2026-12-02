@@ -1570,3 +1570,55 @@ test('模型：模型 id 自带斜杠时按精确 id 匹配，不误拆 provider
     assert.deepEqual(selected, ['p1/deepseek-ai/DeepSeek-V3']);
   });
 });
+
+test('模型：目标模型不支持原推理等级时去掉强度重试一次', async () => {
+  await withTempDir(async (dir) => {
+    const calls: Array<string | undefined> = [];
+    const h = await harness(dir.path, {
+      models: () => ({ listProviders: () => [{ id: 'p1' }], async listModels() { return [{ id: 'm-a' }]; } }),
+      controller: {
+        async selectModel(request) {
+          calls.push(request.reasoningEffort);
+          if (request.reasoningEffort !== undefined) {
+            const error = new Error('UNSUPPORTED_REASONING_EFFORT');
+            Object.assign(error, { code: 'model/unsupported-reasoning' });
+            throw error;
+          }
+          return { selected: { provider: request.provider, model: request.model } };
+        },
+      },
+    });
+    const message = inbound();
+    await h.chat.handleInbound(message, draftOf(message, '你好'));
+    h.chat.handleEvent('s_1', { type: 'model/selection', data: { provider: 'p1', model: 'm-a', reasoningEffort: 'max' } });
+    const list = inbound();
+    await h.chat.handleInbound(list, draftOf(list, '/models'));
+
+    const select = inbound();
+    await h.chat.handleInbound(select, draftOf(select, '/model 1'));
+    assert.deepEqual(calls, ['max', undefined]);
+    assert.match(h.deliveries.at(-1)!.text, /已切换到 p1\/m-a（目标模型不支持原推理等级 max，已改用默认）/u);
+  });
+});
+
+test('模型：宿主错误没有 code 时只回 unknown，不回显原文', async () => {
+  await withTempDir(async (dir) => {
+    const h = await harness(dir.path, {
+      models: () => ({ listProviders: () => [{ id: 'p1' }], async listModels() { return [{ id: 'm-a' }]; } }),
+      controller: {
+        async selectModel() {
+          throw new Error('provider https://internal.example/v1 returned 500');
+        },
+      },
+    });
+    const message = inbound();
+    await h.chat.handleInbound(message, draftOf(message, '你好'));
+    const list = inbound();
+    await h.chat.handleInbound(list, draftOf(list, '/models'));
+    const select = inbound();
+    await h.chat.handleInbound(select, draftOf(select, '/model 1'));
+    const text = h.deliveries.at(-1)!.text;
+    assert.match(text, /切换失败（unknown）/u);
+    assert.doesNotMatch(text, /internal\.example/u);
+  });
+});

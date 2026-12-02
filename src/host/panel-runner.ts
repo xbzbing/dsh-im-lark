@@ -111,11 +111,11 @@ export class SlashPanelRunner {
         this.#options.logger?.warn?.('指令面板：同步异常', errorDetail(error));
       })
       .finally(() => {
-      this.#inflight = null;
-      if (!this.#pending) return;
-      this.#pending = false;
-      this.schedule();
-    });
+        this.#inflight = null;
+        if (!this.#pending) return;
+        this.#pending = false;
+        this.schedule();
+      });
   }
 
   /** 等当前同步结束（测试与停机用）。 */

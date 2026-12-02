@@ -74,8 +74,12 @@ export class SlashCommandsClient {
   /** 读取应用当前注册的全部指令（平台顺序：新的在前）。 */
   async list(): Promise<RemoteSlashCommand[]> {
     const body = await this.#call('GET', '', undefined);
-    const items = asRecord(asRecord(body)?.data)?.items;
-    if (!Array.isArray(items)) return [];
+    const data = asRecord(asRecord(body)?.data);
+    if (data === null) throw new SlashCommandError('指令接口响应缺少 data');
+    const items = data.items;
+    // 空面板是 `[]`；`items` 缺失说明响应形状变了，不能当空面板去盲建。
+    if (items === undefined) throw new SlashCommandError('指令接口响应缺少 data.items');
+    if (!Array.isArray(items)) throw new SlashCommandError('指令接口响应的 data.items 不是数组');
     const result: RemoteSlashCommand[] = [];
     for (const item of items) {
       const entry = asRecord(item);
@@ -113,8 +117,8 @@ export class SlashCommandsClient {
    * @throws {SlashCommandError} 其它失败。
    */
   async remove(commandId: string): Promise<'deleted' | 'missing'> {
-    // id 来自平台，但它是拼进 URL 路径的；形状不认识就不发请求。
-    if (!/^[A-Za-z0-9_-]+$/.test(commandId)) {
+    // id 来自平台，但它是拼进 URL 路径的：只挡路径分隔符与空段，不猜平台 id 的字符集。
+    if (commandId === '' || /[/\\?#\s]/u.test(commandId) || commandId.includes('..')) {
       throw new SlashCommandError('指令 id 形状不认识，跳过删除');
     }
     try {

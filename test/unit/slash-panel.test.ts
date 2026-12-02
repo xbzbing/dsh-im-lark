@@ -386,3 +386,55 @@ test('指令面板：形状不认识的 command_id 不发删除请求', async ()
   assert.match(result.error ?? '', /形状不认识/u);
   assert.ok(fake.calls.slice(before).every((call) => !call.url.endsWith('/..')), '不该把 .. 拼进路径');
 });
+
+const CORE_SPECS: readonly { command: string; zh: string; en: string; icon: string }[] = [
+  { command: 'help', zh: '命令清单', en: '', icon: 'promptword_outlined' },
+  { command: 'pair', zh: '绑定用户身份', en: '', icon: 'skill_outlined' },
+  { command: 'status', zh: '助理状态概况', en: '', icon: 'ai-functions_outlined' },
+  { command: 'sessions', zh: '列出会话', en: '', icon: 'chat-ai_outlined' },
+  { command: 'new', zh: '换一个新的前台会话', en: '', icon: 'chat-ai_outlined' },
+  { command: 'compact', zh: '压缩上下文', en: '', icon: 'ai-block_outlined' },
+  { command: 'send', zh: '发到指定会话', en: '', icon: 'promptword_outlined' },
+  { command: 'trace', zh: '订阅会话进展', en: '', icon: 'ai-functions_outlined' },
+  { command: 'stop', zh: '停止这一轮', en: '', icon: 'clear_outlined' },
+  { command: 'quiet', zh: '临时免打扰', en: '', icon: 'ai-functions_outlined' },
+  { command: 'intents', zh: '暂停或恢复意图', en: '', icon: 'skill_outlined' },
+  { command: 'weekly', zh: '工作总结', en: '', icon: 'ai-functions_outlined' },
+  { command: 'daily', zh: '日报', en: '', icon: 'ai-functions_outlined' },
+];
+
+test('指令面板：独立模式切到核心后，独立专属命令被清掉', async () => {
+  const fake = FakeFeishu.from([...SLASH_COMMANDS].reverse().map((entry) => specOf(entry.command)));
+  const result = await syncSlashPanel({ app: APP, commands: CORE_SPECS, fetch: fake.fetch, delay: fake.delay });
+  assert.equal(result.ok, true, result.error);
+  const commands = fake.rows.map((row) => row.command);
+  for (const gone of ['switch', 'queue', 'models', 'model']) {
+    assert.ok(!commands.includes(gone), `/${gone} 应被清掉`);
+  }
+  assert.ok(commands.includes('compact'), '核心的 /compact 应保留');
+  assert.deepEqual([...fake.rows].sort((a, b) => b.seq - a.seq).map((row) => row.command),
+    CORE_SPECS.map((entry) => entry.command));
+});
+
+test('指令面板：核心切回独立后，核心专属命令被清掉', async () => {
+  const fake = FakeFeishu.from([...CORE_SPECS].reverse());
+  const result = await syncSlashPanel({ app: APP, commands: SLASH_COMMANDS, fetch: fake.fetch, delay: fake.delay });
+  assert.equal(result.ok, true, result.error);
+  const commands = fake.rows.map((row) => row.command);
+  for (const gone of ['pair', 'quiet', 'intents', 'weekly', 'daily', 'compact']) {
+    assert.ok(!commands.includes(gone), `/${gone} 应被清掉`);
+  }
+  assert.deepEqual([...fake.rows].sort((a, b) => b.seq - a.seq).map((row) => row.command),
+    SLASH_COMMANDS.map((entry) => entry.command));
+});
+
+test('指令面板：command_id 含点号也能删除（白名单只挡路径分隔符）', async () => {
+  const fake = FakeFeishu.from([...SLASH_COMMANDS].reverse().map((entry) => specOf(entry.command)));
+  const stale = fake.rows.find((row) => row.command === 'new')!;
+  // 换成含点号的 id，并让描述过期以触发重建（顺带验证 id 能拼进路径）。
+  stale.id = 'cmd.1-2';
+  stale.description = '旧文案';
+  const result = await syncSlashPanel({ app: APP, commands: SLASH_COMMANDS, fetch: fake.fetch, delay: fake.delay });
+  assert.equal(result.ok, true, result.error);
+  assert.ok(fake.calls.some((call) => call.method === 'DELETE' && call.url.endsWith('/cmd.1-2')));
+});

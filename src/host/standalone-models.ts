@@ -137,23 +137,56 @@ export class ModelCommands {
 
     const effort = this.#host.current().reasoningEffort;
     try {
-      const result = await controller.selectModel({
-        sessionId: binding.sessionId,
-        provider: resolved.provider,
-        model: resolved.model,
-        ...(effort === undefined ? {} : { reasoningEffort: effort }),
-      });
-      const selected = result?.selected;
-      const provider = typeof selected?.provider === 'string' && selected.provider !== '' ? selected.provider : resolved.provider;
-      const model = typeof selected?.model === 'string' && selected.model !== '' ? selected.model : resolved.model;
-      this.#host.onSelected({ provider, model, ...(effort === undefined ? {} : { reasoningEffort: effort }) });
-      await this.#host.reply(`已切换到 ${provider}/${model}。`);
-    } catch (error) {
-      // 宿主原文可能带端点与内部路径：只进日志，回飞书的是错误码 + 固定建议。
-      const code = errorCodeOf(error);
-      this.#host.logger?.warn?.('切换模型失败', errorDetail(error));
-      await this.#host.reply(`切换失败（${code}）：请确认该模型可用，或发 \`/models\` 重新选择。`);
+      const selected = await this.#switchTo(controller, binding.sessionId, resolved, effort);
+      this.#host.onSelected({ ...selected, ...(effort === undefined ? {} : { reasoningEffort: effort }) });
+      await this.#host.reply(`已切换到 ${selected.provider}/${selected.model}。`);
+      return;
+    } catch (first) {
+      // 目标模型可能不支持当前推理等级（宿主直接拒绝，不做降级）。去掉强度重试一次：
+      // 用户要的是切模型，不该被一个可选的等级卡死。
+      if (effort === undefined) {
+        await this.#reportFailure(first, resolved);
+        return;
+      }
+      try {
+        const selected = await this.#switchTo(controller, binding.sessionId, resolved, undefined);
+        this.#host.onSelected(selected);
+        await this.#host.reply(
+          `已切换到 ${selected.provider}/${selected.model}（目标模型不支持原推理等级 ${effort}，已改用默认）。`,
+        );
+      } catch (second) {
+        await this.#reportFailure(second, resolved);
+      }
     }
+  }
+
+  /** 调宿主 `selectModel`；返回归一化后的选择。 */
+  async #switchTo(
+    controller: StandaloneController,
+    sessionId: string,
+    target: { provider: string; model: string },
+    effort: string | undefined,
+  ): Promise<{ provider: string; model: string }> {
+    if (typeof controller.selectModel !== 'function') {
+      throw Object.assign(new Error('宿主不支持切换模型'), { code: 'model/unsupported' });
+    }
+    const result = await controller.selectModel({
+      sessionId,
+      provider: target.provider,
+      model: target.model,
+      ...(effort === undefined ? {} : { reasoningEffort: effort }),
+    });
+    const selected = result?.selected;
+    const provider = typeof selected?.provider === 'string' && selected.provider !== '' ? selected.provider : target.provider;
+    const model = typeof selected?.model === 'string' && selected.model !== '' ? selected.model : target.model;
+    return { provider, model };
+  }
+
+  /** 失败回执：只给错误码与固定建议，宿主原文只进日志。 */
+  async #reportFailure(error: unknown, target: { provider: string; model: string }): Promise<void> {
+    const code = errorCodeOf(error);
+    this.#host.logger?.warn?.('切换模型失败', `${target.provider}/${target.model}：${errorDetail(error)}`);
+    await this.#host.reply(`切换失败（${code}）：请确认该模型可用，或发 \`/models\` 重新选择。`);
   }
 
   /** 取一次目录快照；完全读不到时回一条可读原因并返回 null。 */
@@ -270,9 +303,8 @@ function errorCodeOf(error: unknown): string {
     const code = (error as { code?: unknown }).code;
     if (typeof code === 'string' && code !== '') return code;
     if (typeof code === 'number') return String(code);
-    const message = (error as { message?: unknown }).message;
-    if (typeof message === 'string' && message !== '') return message.slice(0, 80);
   }
+  // 没有 code 时不能回显 message：宿主文案可能带端点、路径或配置细节。
   return 'unknown';
 }
 

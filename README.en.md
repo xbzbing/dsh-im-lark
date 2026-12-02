@@ -181,6 +181,7 @@ The `/` command panel in the Feishu input box is aligned automatically once the 
 
 - standalone mode uses the 11 commands above, ordered by frequency (session actions first, status and help last);
 - with the core attached it switches to the core's own command table (`help` last), because the core only accepts its own commands; if that table is unavailable the plugin leaves the panel alone instead of deleting anything;
+- switching mode also removes commands that only belonged to the other list (`/switch`, `/queue`, `/models`, `/model` under the core; `/pair`, `/quiet`, `/weekly` and friends under standalone), so no dead entries are left behind;
 - commands left over from the older `dsh-im` bridge that this list does not implement are removed (including core-only ones such as `/compact` and `/clear`), so clicking them cannot send plain text to the model or hit an unknown command. Removal is by name, so **a hand-made command with the same name is taken over too**; hand-made commands outside the list are kept.
 
 The panel is app-level server-side state and Feishu clients cache it for a few minutes. The sync reads before writing, writes nothing when already aligned, creates one command per second, and on partial failure only logs and retries at the next trigger (startup, enabling the connection, switching mode). Without the app slash-command scopes it likewise only logs and messaging is unaffected.
