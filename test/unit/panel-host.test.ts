@@ -10,6 +10,7 @@ import type { LarkRuntime, RuntimeStatus } from '../../src/host/runtime.ts';
 import { CredentialStore } from '../../src/host/state/credentials.ts';
 import { Workspaces } from '../../src/host/workspaces.ts';
 import { PANEL_CONTRACT } from '../../src/shared/version.ts';
+import { AGENT_TOOL_NAMES, PermissionRegistry } from '../../src/host/permissions.ts';
 import { withTempDir } from './helpers/temp.ts';
 
 const APP = { appId: 'cli_aaaabbbbcccc', appSecret: 'yku-secret-value', domain: 'feishu' as const };
@@ -22,6 +23,7 @@ interface Harness {
   calls: { reload: number; reconnect: number; applied: Record<string, unknown>[] };
   status: RuntimeStatus;
   registrations: string[];
+  permissions: PermissionRegistry;
 }
 
 async function harness(dir: string, options: { withCredentials?: boolean } = {}): Promise<Harness> {
@@ -87,9 +89,21 @@ async function harness(dir: string, options: { withCredentials?: boolean } = {})
     delayMinutes: 5,
     logger: {},
   });
+  const permissions = new PermissionRegistry();
 
   return {
-    deps: { runtime, credentials, settings, config, registration, workspaces, reminders, logger: {} },
+    deps: {
+      runtime,
+      credentials,
+      settings,
+      config,
+      registration,
+      workspaces,
+      reminders,
+      permissions,
+      logger: {},
+    },
+    permissions,
     credentials,
     settings,
     calls,
@@ -117,6 +131,34 @@ test('面板：status 回完整 App ID 与绑定时间，不回 Secret', async (
   });
 });
 
+test('面板：权限快照与手动刷新', async () => {
+  await withTempDir(async (dir) => {
+    const { deps, permissions } = await harness(dir.path);
+    const before = (await handleEndpoint(deps, ENDPOINTS.STATUS, {})) as Record<string, any>;
+    assert.deepEqual(before.permissions, { scopes: [], tools: [...AGENT_TOOL_NAMES], totalTools: AGENT_TOOL_NAMES.length, checkedAt: null });
+
+    deps.refreshPermissions = async () => {
+      await permissions.refresh({
+        async getScopes() {
+          return {
+            scopes: [
+              { scope: 'im:message:send_as_bot', description: '发消息', level: 1 },
+              { scope: 'im:resource', description: '上传图片', level: 1 },
+              { scope: 'application:application:self_manage', description: '读取应用信息', level: 1 },
+            ],
+          };
+        },
+      }, APP.appId);
+    };
+    const after = (await handleEndpoint(deps, ENDPOINTS.PERMISSIONS_REFRESH, {})) as Record<string, any>;
+    assert.deepEqual(after.permissions.scopes.map((item: { scope: string }) => item.scope), ['im:message:send_as_bot', 'im:resource']);
+    assert.deepEqual(after.permissions.scopes.map((item: { category: string }) => item.category), ['chat', 'chat']);
+    assert.deepEqual(after.permissions.tools, ['lark_send_message', 'lark_send_image', 'lark_send_file']);
+    assert.equal(after.permissions.totalTools, AGENT_TOOL_NAMES.length);
+    assert.equal(typeof after.permissions.checkedAt, 'number');
+  });
+});
+
 test('面板：保存凭据后触发重连，且允许留空沿用旧 Secret', async () => {
   await withTempDir(async (dir) => {
     const { deps, credentials, calls } = await harness(dir.path);
@@ -141,6 +183,45 @@ test('面板：保存凭据后触发重连，且允许留空沿用旧 Secret', a
     assert.equal(reloaded?.domain, 'feishu');
     // 同一个 App ID：绑定时间沿用，不因重复保存而刷新。
     assert.equal(reloaded?.boundAt, saved?.boundAt);
+  });
+});
+
+test('面板：保存凭据不再等待权限读取（由 runtime 的 sync 负责刷新）', async () => {
+  await withTempDir(async (dir) => {
+    const { deps } = await harness(dir.path);
+    let refreshCalls = 0;
+    deps.refreshPermissions = async () => {
+      refreshCalls += 1;
+    };
+
+    await handleEndpoint(deps, ENDPOINTS.CREDENTIALS_SAVE, {
+      appId: 'cli_new_id_123456',
+      appSecret: 'new-secret',
+      domain: 'feishu',
+    });
+
+    assert.equal(refreshCalls, 0);
+  });
+});
+
+test('面板：权限刷新失败时保留上次列表并带错误', async () => {
+  await withTempDir(async (dir) => {
+    const { deps, permissions } = await harness(dir.path);
+    await permissions.refresh({
+      async getScopes() {
+        return { scopes: [{ scope: 'im:message:send_as_bot', description: '发消息', level: 1 }] };
+      },
+    }, APP.appId);
+    await permissions.refresh({
+      async getScopes(): Promise<never> {
+        throw new Error('network down');
+      },
+    }, APP.appId);
+
+    const snapshot = snapshotOf(deps);
+    assert.deepEqual(snapshot.permissions.scopes.map((item) => item.scope), ['im:message:send_as_bot']);
+    assert.deepEqual(snapshot.permissions.tools, [...AGENT_TOOL_NAMES]);
+    assert.match(snapshot.permissions.error ?? '', /读取权限失败/);
   });
 });
 

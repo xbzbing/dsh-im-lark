@@ -175,3 +175,34 @@ test('入口：重复加载同一目录不互相破坏（热重载重叠期）',
     for (const cleanup of second.cleanups) assert.doesNotThrow(() => cleanup());
   });
 });
+
+test('入口：有 tools 服务时注册模型工具，停机时逐个注销', async () => {
+  await withTempDir(async (dir) => {
+    const names: string[] = [];
+    let disposed = 0;
+    const tools = {
+      register(tool: { name: string }) {
+        names.push(tool.name);
+        return () => {
+          disposed += 1;
+        };
+      },
+    };
+    const { ctx, cleanups } = fakeContext({ tools });
+    await apply(ctx as never, { dataDir: dir.path, enabled: false });
+
+    assert.deepEqual(names, [
+      'lark_send_message',
+      'lark_send_image',
+      'lark_send_file',
+      'lark_doc_read',
+      'lark_doc_create',
+      'lark_doc_append',
+      'lark_doc_update',
+      'lark_doc_delete',
+    ]);
+
+    for (const cleanup of cleanups) cleanup();
+    assert.equal(disposed, 8);
+  });
+});

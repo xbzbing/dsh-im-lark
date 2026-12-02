@@ -22,14 +22,20 @@
 单个源文件超过约 500 行就该拆。当前分层就是按这个切的：
 
 - `lark/`（`types` `errors` `api` `connection` `sdk`）：平台适配，只认飞书概念
-- `inbound.ts` / `outbound.ts`：事件进来、消息出去，纯转换 + 限速
+- `lark/` 的扩展端口：`docs.ts`（云文档读写）、`app-info.ts`（应用权限读取）
+- `inbound.ts` / `inbound-pipeline.ts` / `inbound-media.ts`：事件解析、入站编排（去重 / 媒体 / 认领）、附件落盘
+- `outbound.ts`：消息出去，纯转换 + 限速
 - `cards.ts`：卡片 JSON 构造与 PATCH 节流（题干/选项的文字形态在 `question-text.ts`）
 - `bridge.ts`：`my-superagent/v1` 的 provider / handle 实现（降级文本与回执错误辅助在 `bridge-text.ts`）
 - `media.ts`：媒体类型 → 文件后缀，入站与出站共用
+- `agent-tools.ts` / `agent-tool-sync.ts` / `permissions.ts`：模型工具定义、按应用 scope 注册与重注册
+- `docs.ts` / `state/docs.ts`：文档 URL 解析与块操作、可删除文档的登记表
+- `local-file.ts`：本机文件读取，先按大小/类型拦一道
 - `standalone.ts`：独立会话与命令分发（解析在 `standalone-command.ts`，`/sessions` 编排在 `standalone-sessions.ts`，`/send` 与 `/queue` 编排在 `standalone-send.ts`，`/switch` 编排在 `standalone-switch.ts`）
 - `session-list.ts` / `session-watch.ts`：`/sessions` 的列表与序号、`/send` 等一轮回答
 - `reactions.ts` / `done-align.ts`：表情反馈的取值与「哪条消息答完了」的对齐
-- `panel-*.ts`：面板 RPC 与 React
+- `workspaces.ts`：宿主工作区解析（独立模式默认工作区、入站附件落点）
+- `panel-*.ts`：面板 RPC 与 React（权限卡片在 `panel-permissions.ts`）
 
 新增能力先想清楚落在哪一层，别往 `index.ts` 里堆。
 

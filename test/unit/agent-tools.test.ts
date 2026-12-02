@@ -1,0 +1,311 @@
+import assert from 'node:assert/strict';
+import { truncate, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { test } from 'node:test';
+
+import { registerAgentTools } from '../../src/host/agent-tools.ts';
+import type { AgentToolDefinition } from '../../src/host/agent-tools.ts';
+import { normalizePluginConfig } from '../../src/host/config.ts';
+import type { LarkDocsApi } from '../../src/host/lark/docs.ts';
+import { unavailableDocsApi } from '../../src/host/lark/docs.ts';
+import type { LarkStack } from '../../src/host/stack.ts';
+import { DocumentStore } from '../../src/host/state/docs.ts';
+import { withTempDir } from './helpers/temp.ts';
+
+function captureRegistry(): { tools: AgentToolDefinition[]; register(tool: AgentToolDefinition): () => void } {
+  const tools: AgentToolDefinition[] = [];
+  return {
+    tools,
+    register(tool) {
+      tools.push(tool);
+      return () => {};
+    },
+  };
+}
+
+function fakeStack(docs: LarkDocsApi, overrides: Partial<LarkStack> = {}): LarkStack {
+  return {
+    app: { appId: 'cli_test', appSecret: 'secret', domain: 'feishu' },
+    api: {} as never,
+    docs,
+    bridge: {} as never,
+    pipeline: {} as never,
+    standalone: {} as never,
+    sink: {} as never,
+    notify: async () => true,
+    sendOwnerMessage: async () => ({ ok: true, messageIds: ['om_1'], messagesSent: 1 }),
+    sendOwnerImage: async () => ({ ok: true, messageIds: ['om_2'], messagesSent: 1 }),
+    sendOwnerFile: async () => ({ ok: true, messageIds: ['om_3'], messagesSent: 1 }),
+    sendCard: async () => null,
+    patchCard: async () => {},
+    dispose: () => {},
+    ...overrides,
+  } as LarkStack;
+}
+
+function docsApi(overrides: Partial<LarkDocsApi> = {}): LarkDocsApi {
+  return { ...unavailableDocsApi('测试未注入'), ...overrides };
+}
+
+function deps(input: {
+  registry: ReturnType<typeof captureRegistry>;
+  stack: LarkStack;
+  docs: DocumentStore;
+  config?: ReturnType<typeof normalizePluginConfig>;
+  tools?: Parameters<typeof registerAgentTools>[0]['tools'];
+}) {
+  return {
+    registry: input.registry,
+    config: input.config ?? normalizePluginConfig({}),
+    getStack: () => input.stack,
+    owners: { peek: () => ({ openId: 'ou_owner', chatId: 'oc_1' }) },
+    docs: input.docs,
+    ...(input.tools === undefined ? {} : { tools: input.tools }),
+  };
+}
+
+test('工具：默认注册 8 个；agentTools=false 时不注册', async () => {
+  await withTempDir(async (dir) => {
+    const registry = captureRegistry();
+    const docs = new DocumentStore({ dataDir: dir.path });
+    const dispose = registerAgentTools(deps({
+      registry,
+      stack: fakeStack(docsApi()),
+      docs,
+    }));
+    assert.deepEqual(registry.tools.map((tool) => tool.name), [
+      'lark_send_message',
+      'lark_send_image',
+      'lark_send_file',
+      'lark_doc_read',
+      'lark_doc_create',
+      'lark_doc_append',
+      'lark_doc_update',
+      'lark_doc_delete',
+    ]);
+    dispose();
+
+    const offRegistry = captureRegistry();
+    registerAgentTools(deps({
+      registry: offRegistry,
+      stack: fakeStack(docsApi()),
+      docs,
+      config: normalizePluginConfig({ agentTools: false }),
+    }));
+    assert.deepEqual(offRegistry.tools, []);
+  });
+});
+
+test('工具：按权限只注册允许的子集，顺序保持稳定', async () => {
+  await withTempDir(async (dir) => {
+    const registry = captureRegistry();
+    const docs = new DocumentStore({ dataDir: dir.path });
+    const dispose = registerAgentTools(deps({
+      registry,
+      stack: fakeStack(docsApi()),
+      docs,
+      tools: ['lark_doc_read', 'lark_send_message'],
+    }));
+    assert.deepEqual(registry.tools.map((tool) => tool.name), ['lark_send_message', 'lark_doc_read']);
+    dispose();
+
+    const empty = captureRegistry();
+    registerAgentTools(deps({
+      registry: empty,
+      stack: fakeStack(docsApi()),
+      docs,
+      tools: [],
+    }));
+    assert.deepEqual(empty.tools, []);
+  });
+});
+
+test('发消息：把参数交给栈，返回消息 id', async () => {
+  await withTempDir(async (dir) => {
+    const registry = captureRegistry();
+    const docs = new DocumentStore({ dataDir: dir.path });
+    let sent: { text: string; title?: string } | undefined;
+    registerAgentTools(deps({
+      registry,
+      stack: fakeStack(docsApi(), {
+        async sendOwnerMessage(input) {
+          sent = input;
+          return { ok: true, messageIds: ['om_1'], messagesSent: 1 };
+        },
+      }),
+      docs,
+    }));
+    const tool = registry.tools.find((item) => item.name === 'lark_send_message')!;
+    const result = await tool.execute({ text: '你好', title: '标题' }, { signal: new AbortController().signal });
+    assert.deepEqual(sent, { text: '你好', title: '标题' });
+    assert.deepEqual(result, { ok: true, messageIds: ['om_1'], messagesSent: 1 });
+  });
+});
+
+test('发图片：读本机文件并交给栈；扩展名不对时拒绝', async () => {
+  await withTempDir(async (dir) => {
+    const path = join(dir.path, 'a.png');
+    await writeFile(path, new Uint8Array([1, 2, 3]));
+
+    const registry = captureRegistry();
+    const docs = new DocumentStore({ dataDir: dir.path });
+    let sentName = '';
+    registerAgentTools(deps({
+      registry,
+      stack: fakeStack(docsApi(), {
+        async sendOwnerImage(input) {
+          sentName = input.fileName;
+          return { ok: true, messageIds: ['om_2'], messagesSent: 1 };
+        },
+      }),
+      docs,
+    }));
+    const tool = registry.tools.find((item) => item.name === 'lark_send_image')!;
+    await tool.execute({ path }, { signal: new AbortController().signal });
+    assert.equal(sentName, 'a.png');
+
+    await assert.rejects(
+      tool.execute({ path: join(dir.path, 'a.txt') }, { signal: new AbortController().signal }),
+      /只支持 png/,
+    );
+
+    const huge = join(dir.path, 'huge.png');
+    await writeFile(huge, new Uint8Array([1]));
+    await truncate(huge, 10 * 1024 * 1024 + 1);
+    await assert.rejects(
+      tool.execute({ path: huge }, { signal: new AbortController().signal }),
+      /图片超过 10 MB/,
+    );
+  });
+});
+
+test('发文件：读本机文件并交给栈；空文件拒绝', async () => {
+  await withTempDir(async (dir) => {
+    const path = join(dir.path, '报告.pdf');
+    await writeFile(path, new Uint8Array([1, 2, 3]));
+
+    const registry = captureRegistry();
+    const docs = new DocumentStore({ dataDir: dir.path });
+    let sentName = '';
+    registerAgentTools(deps({
+      registry,
+      stack: fakeStack(docsApi(), {
+        async sendOwnerFile(input) {
+          sentName = input.fileName;
+          return { ok: true, messageIds: ['om_3'], messagesSent: 1 };
+        },
+      }),
+      docs,
+    }));
+    const tool = registry.tools.find((item) => item.name === 'lark_send_file')!;
+    const result = await tool.execute({ path }, { signal: new AbortController().signal }) as { fileName: string };
+    assert.equal(sentName, '报告.pdf');
+    assert.equal(result.fileName, '报告.pdf');
+
+    const empty = join(dir.path, 'empty.txt');
+    await writeFile(empty, new Uint8Array());
+    await assert.rejects(
+      tool.execute({ path: empty }, { signal: new AbortController().signal }),
+      /不能发送空文件/,
+    );
+
+    const huge = join(dir.path, 'huge.bin');
+    await writeFile(huge, new Uint8Array([1]));
+    await truncate(huge, 30 * 1024 * 1024 + 1);
+    await assert.rejects(
+      tool.execute({ path: huge }, { signal: new AbortController().signal }),
+      /文件超过 30 MB/,
+    );
+  });
+});
+
+test('读文档：URL 解析后走文档端口', async () => {
+  await withTempDir(async (dir) => {
+    const registry = captureRegistry();
+    const docs = new DocumentStore({ dataDir: dir.path });
+    registerAgentTools(deps({
+      registry,
+      stack: fakeStack(docsApi({
+        async getDocument({ documentId }) {
+          return { documentId, title: '文档' };
+        },
+        async rawContent() {
+          return '正文';
+        },
+      })),
+      docs,
+      config: normalizePluginConfig({ docBaseUrl: 'https://x.feishu.cn/' }),
+    }));
+    const tool = registry.tools.find((item) => item.name === 'lark_doc_read')!;
+    const result = await tool.execute(
+      { document: 'https://x.feishu.cn/docx/doxcnA' },
+      { signal: new AbortController().signal },
+    ) as { documentId: string; url: string; text: string };
+    assert.equal(result.documentId, 'doxcnA');
+    assert.equal(result.url, 'https://x.feishu.cn/docx/doxcnA');
+    assert.equal(result.text, '正文');
+  });
+});
+
+test('创建文档：写入后登记；分享失败只警告', async () => {
+  await withTempDir(async (dir) => {
+    const registry = captureRegistry();
+    const store = new DocumentStore({ dataDir: dir.path });
+    registerAgentTools(deps({
+      registry,
+      stack: fakeStack(docsApi({
+        async createDocument({ title }) {
+          return { documentId: 'doxcnNew', title };
+        },
+        async convertMarkdown() {
+          return { firstLevelBlockIds: ['b1'], blocks: [{ block_id: 'b1', block_type: 2 }] };
+        },
+        async createDescendant() {},
+        async addCollaborator() {},
+      })),
+      docs: store,
+      config: normalizePluginConfig({ docBaseUrl: 'https://x.feishu.cn' }),
+    }));
+    const tool = registry.tools.find((item) => item.name === 'lark_doc_create')!;
+    const result = await tool.execute(
+      { title: 'T', markdown: '# Hi' },
+      { signal: new AbortController().signal },
+    ) as { documentId: string; url: string; shared: boolean };
+    assert.equal(result.documentId, 'doxcnNew');
+    assert.equal(result.url, 'https://x.feishu.cn/docx/doxcnNew');
+    assert.equal(result.shared, true);
+    assert.equal(await store.has('doxcnNew'), true);
+  });
+});
+
+test('删除文档：只允许登记表里的文档，删完从登记表移除', async () => {
+  await withTempDir(async (dir) => {
+    const registry = captureRegistry();
+    const store = new DocumentStore({ dataDir: dir.path });
+    let deleted = '';
+    registerAgentTools(deps({
+      registry,
+      stack: fakeStack(docsApi({
+        async deleteDocument({ documentId }) {
+          deleted = documentId;
+        },
+      })),
+      docs: store,
+    }));
+    const tool = registry.tools.find((item) => item.name === 'lark_doc_delete')!;
+
+    await assert.rejects(
+      tool.execute({ document: 'doxcnUser' }, { signal: new AbortController().signal }),
+      /只允许删除本插件创建的文档/,
+    );
+
+    await store.remember({ documentId: 'doxcnOwn', title: '自己的', createdAt: 1 });
+    const result = await tool.execute(
+      { document: 'doxcnOwn' },
+      { signal: new AbortController().signal },
+    ) as { deleted: boolean };
+    assert.equal(result.deleted, true);
+    assert.equal(deleted, 'doxcnOwn');
+    assert.equal(await store.has('doxcnOwn'), false);
+  });
+});

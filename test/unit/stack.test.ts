@@ -152,3 +152,43 @@ test('栈：关掉「处理状态表情」时 Get 与 DONE 都不打', async () 
     assert.deepEqual(reactions, []);
   });
 });
+
+test('栈：主动发消息、图片与文件都给主人；没有主人时返回可读原因', async () => {
+  await withTempDir(async (dir) => {
+    const reactions: Array<{ messageId: string; emojiType: string }> = [];
+    const config = normalizePluginConfig({});
+    const owners = new OwnerStore({ dataDir: dir.path });
+    const stack = createLarkStack({
+      app: { appId: 'cli_test', appSecret: 'secret', domain: 'feishu' },
+      config,
+      logger: {},
+      settings: () => defaultSettings(config),
+      bindings: new DirectBindingStore({ dataDir: dir.path }),
+      owners,
+      listing: new ListingStore({ dataDir: dir.path }),
+      controller: () => null,
+      createApi: () => fakeApi(reactions),
+    });
+    try {
+      const missing = await stack.sendOwnerMessage({ text: 'hi' });
+      assert.equal(missing.ok, false);
+      assert.match(missing.error ?? '', /还没有主人/);
+
+      await owners.remember('ou_owner', 'oc_1');
+      const message = await stack.sendOwnerMessage({ text: 'hi' });
+      assert.equal(message.ok, true);
+      assert.equal(message.messagesSent, 1);
+      assert.deepEqual(message.messageIds, ['om_sent']);
+
+      const image = await stack.sendOwnerImage({ bytes: new Uint8Array([1, 2]), fileName: 'a.png' });
+      assert.equal(image.ok, true);
+      assert.equal(image.messagesSent, 1);
+
+      const file = await stack.sendOwnerFile({ bytes: new Uint8Array([1, 2]), fileName: 'a.pdf' });
+      assert.equal(file.ok, true);
+      assert.equal(file.messagesSent, 1);
+    } finally {
+      stack.dispose();
+    }
+  });
+});

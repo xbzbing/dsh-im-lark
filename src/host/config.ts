@@ -69,6 +69,12 @@ export interface PluginConfig {
   longTaskMinutes?: number;
   /** 独立模式下，回合失败或被外部中止时发提醒；默认开。 */
   failureReminders?: boolean;
+  /** 是否注册给模型的飞书工具（发消息、图片、文档）；默认开。 */
+  agentTools?: boolean;
+  /** 文档链接域名，例如 https://example.feishu.cn；不配时创建后尽量从文件列表取链接。 */
+  docBaseUrl?: string;
+  /** 创建文档的父文件夹 token；必须是应用创建的文件夹。 */
+  docFolderToken?: string;
   /** 面板 RPC 的路径段，默认包名。 */
   rpcPath?: string;
 }
@@ -89,6 +95,9 @@ export interface NormalizedConfig {
   longTaskReminders: boolean;
   longTaskMinutes: number;
   failureReminders: boolean;
+  agentTools: boolean;
+  docBaseUrl: string | undefined;
+  docFolderToken: string | undefined;
   rpcPath: string;
 }
 
@@ -99,6 +108,12 @@ function asString(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   return trimmed === '' ? undefined : trimmed;
+}
+
+/** 只去掉末尾斜杠；不在这里校验 URL，配错了由实际请求报错。 */
+function asBaseUrl(value: unknown): string | undefined {
+  const text = asString(value);
+  return text === undefined ? undefined : text.replace(/\/+$/u, '');
 }
 
 function asBoolean(value: unknown): boolean | undefined {
@@ -146,6 +161,9 @@ export function normalizePluginConfig(raw: unknown): NormalizedConfig {
     longTaskReminders: asBoolean(input.longTaskReminders) ?? DEFAULT_LONG_TASK_REMINDERS,
     longTaskMinutes: normalizeLongTaskMinutes(input.longTaskMinutes) ?? DEFAULT_LONG_TASK_MINUTES,
     failureReminders: asBoolean(input.failureReminders) ?? DEFAULT_FAILURE_REMINDERS,
+    agentTools: asBoolean(input.agentTools) ?? true,
+    docBaseUrl: asBaseUrl(input.docBaseUrl),
+    docFolderToken: asString(input.docFolderToken),
     rpcPath: asString(input.rpcPath) ?? 'dsh-im-lark',
   };
 }

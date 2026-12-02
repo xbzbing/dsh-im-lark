@@ -19,6 +19,8 @@ import type { LocalConfigStore, NormalizedConfig } from './config.ts';
 import { errorDetail, injectOptional } from './host-context.ts';
 import type { ConnectionLike, PluginContext, PluginLogger, RpcResult } from './host-context.ts';
 import type { ReminderCenter } from './reminders.ts';
+import { AGENT_TOOL_NAMES } from './permissions.ts';
+import type { PermissionRegistry, PermissionState } from './permissions.ts';
 import type { LarkRuntime, RuntimeStatus } from './runtime.ts';
 import type { Workspaces } from './workspaces.ts';
 import type { CredentialStore } from './state/credentials.ts';
@@ -37,6 +39,7 @@ export const ENDPOINTS = Object.freeze({
   REGISTER_START: 'register.start',
   REGISTER_POLL: 'register.poll',
   REGISTER_CANCEL: 'register.cancel',
+  PERMISSIONS_REFRESH: 'permissions.refresh',
 } as const);
 
 export type Endpoint = (typeof ENDPOINTS)[keyof typeof ENDPOINTS];
@@ -57,6 +60,10 @@ export interface PanelDeps {
   workspaces: Workspaces;
   /** 问题与审批提醒的开关、等待时间与待答数。 */
   reminders: ReminderCenter;
+  /** 应用权限缓存：面板读快照。 */
+  permissions: PermissionRegistry;
+  /** 重新读取权限；没有可用的应用连接时为空操作。 */
+  refreshPermissions?: () => Promise<void>;
   logger: PluginLogger;
   /** 自检成功时把机器人身份交回入口（@ 提及需要它）；带上是哪个 App。 */
   onProbe?: (check: LarkCredentialCheck, app: LarkCredentials) => void;
@@ -122,6 +129,14 @@ export interface PanelSnapshot {
   appIdTail: string | null;
   /** 绑定时间（毫秒）；未配置或老凭据为 null。 */
   boundAt: number | null;
+  /** 当前应用已开通的权限与据此启用的工具。 */
+  permissions: {
+    scopes: PermissionState['scopes'];
+    tools: string[];
+    totalTools: number;
+    checkedAt: number | null;
+    error?: string;
+  };
 }
 
 export function snapshotOf(deps: PanelDeps): PanelSnapshot {
@@ -158,6 +173,10 @@ export function snapshotOf(deps: PanelDeps): PanelSnapshot {
     appId: status.appId,
     appIdTail: status.appIdTail,
     boundAt: status.boundAt,
+    permissions: {
+      ...deps.permissions.current,
+      totalTools: AGENT_TOOL_NAMES.length,
+    },
   };
 }
 
@@ -182,6 +201,8 @@ export async function handleEndpoint(deps: PanelDeps, endpoint: string, payload:
       const app: LarkCredentials = { appId, appSecret, domain };
       await deps.credentials.save(app);
       await deps.runtime.reloadCredentials();
+      // 权限读取由 runtime 的 onChange → sync 统一触发；这里不再 await 一次，
+      // 避免保存被权限接口阻塞，也避免同一次保存发两次 applications/me。
       return snapshotOf(deps);
     }
 
@@ -284,6 +305,11 @@ export async function handleEndpoint(deps: PanelDeps, endpoint: string, payload:
 
     case ENDPOINTS.RECONNECT: {
       await deps.runtime.reconnect();
+      return snapshotOf(deps);
+    }
+
+    case ENDPOINTS.PERMISSIONS_REFRESH: {
+      await deps.refreshPermissions?.();
       return snapshotOf(deps);
     }
 

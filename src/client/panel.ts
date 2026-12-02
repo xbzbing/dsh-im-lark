@@ -14,10 +14,12 @@ import { ENDPOINTS, REFRESH_INTERVAL_MS, REGISTER_POLL_MS } from './constants.ts
 import { dotOf, errorText, isContractMismatch } from './logic.ts';
 import type { Translate } from './locales.ts';
 import { h, useCallback, useEffect, useRef, useState } from './platform.ts';
+import { PermissionsCard } from './panel-permissions.ts';
+import type { PermissionsSnapshot } from './panel-permissions.ts';
 import { RegisterDialog, RegisterEntry } from './register.ts';
 import type { RegistrationSnapshot } from './register.ts';
 import { ensureStyles } from './styles.ts';
-import { Button, IconCheck, IconChevronDown, IconRefresh, Input, MenuSurface, Switch } from './ui.ts';
+import { Button, IconCheck, IconChevronDown, IconRefresh, Input, MenuSurface, Pill, Switch } from './ui.ts';
 
 interface Snapshot {
   contract: number;
@@ -52,6 +54,7 @@ interface Snapshot {
     lastError?: { at: number; message: string };
   };
   config: { domain: string; maxText: number };
+  permissions: PermissionsSnapshot;
 }
 
 /** 面板的工作区候选；宿主没有这个服务时 available=false。 */
@@ -87,6 +90,8 @@ export function LarkSettingsPanel(props: any) {
   const [credentialsExpanded, setCredentialsExpanded] = useState<boolean | null>(null);
   /** 独立模式卡片是否展开：null 跟随「是否接入超级助理」自动决定。 */
   const [directExpanded, setDirectExpanded] = useState<boolean | null>(null);
+  /** 机器人权限卡片：默认收起，不跟随绑定状态自动展开。 */
+  const [permissionsExpanded, setPermissionsExpanded] = useState(false);
   /** 对话框是否还开着：发起授权是异步的，关掉之后回来的结果要自己取消。 */
   const registerOpenRef = useRef(false);
   const [workspaces, setWorkspaces] = useState<WorkspaceCatalog | null>(null);
@@ -320,8 +325,13 @@ export function LarkSettingsPanel(props: any) {
     });
   };
 
+  const refreshPermissions = () => {
+    if (snapshot === null || snapshot.status.appIdTail === null) return;
+    void run('permissions', async () => rpcCall<Snapshot>(ENDPOINTS.permissionsRefresh), t('permissions.refreshed'));
+  };
+
   const clearCredentials = () => {
-    if (snapshot?.status.appIdTail === null || snapshot === null) return;
+    if (snapshot === null || snapshot.status.appIdTail === null) return;
     setClearOpen(true);
   };
 
@@ -351,6 +361,7 @@ export function LarkSettingsPanel(props: any) {
   /** 接入超级助理后，独立模式的会话与两处提醒都交给核心，卡片默认收起。 */
   const coreActive = settings?.superagent === true;
   const directOpen = directExpanded ?? !coreActive;
+  const permissionsBusy = busy === 'permissions';
 
   return h(
     'div',
@@ -543,6 +554,16 @@ export function LarkSettingsPanel(props: any) {
         t('behavior.typingHint'),
       ),
     ),
+
+    h(PermissionsCard, {
+      permissions: snapshot?.permissions,
+      credentialsConfigured,
+      expanded: permissionsExpanded,
+      busy: permissionsBusy,
+      onToggle: () => setPermissionsExpanded(!permissionsExpanded),
+      onRefresh: refreshPermissions,
+      t,
+    }),
 
     h(
       'section',
@@ -910,15 +931,6 @@ function toggleRow(control: unknown, title: string, hint: string) {
     { className: 'lark-toggle' },
     h('div', { className: 'lark-toggle-text' }, h('span', null, title), h('span', { className: 'lark-toggle-hint' }, hint)),
     control,
-  );
-}
-
-function Pill(props: { tone?: string; dot?: boolean; children?: unknown }) {
-  return h(
-    'span',
-    { className: 'lark-pill', 'data-tone': props.tone },
-    props.dot === true ? h('span', { className: 'lark-dot', 'aria-hidden': 'true' }) : null,
-    props.children,
   );
 }
 

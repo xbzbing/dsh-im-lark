@@ -13,6 +13,8 @@
  */
 
 import { LocalConfigStore, normalizePluginConfig } from './config.ts';
+import type { ToolRegistryLike } from './agent-tools.ts';
+import { startAgentToolSync } from './agent-tool-sync.ts';
 import { probeCredentials } from './state/credentials.ts';
 import type { PluginConfig } from './config.ts';
 import { injectOptional, resolveLogger } from './host-context.ts';
@@ -28,8 +30,10 @@ import { LarkRuntime } from './runtime.ts';
 import type { RuntimeStatus } from './runtime.ts';
 import { createLarkStack } from './stack.ts';
 import type { LarkStack } from './stack.ts';
+import { PermissionRefresher, PermissionRegistry, shouldRefreshPermissions } from './permissions.ts';
 import { CredentialStore } from './state/credentials.ts';
 import { DirectBindingStore, OwnerStore } from './state/direct.ts';
+import { DocumentStore } from './state/docs.ts';
 import { ListingStore } from './state/listing.ts';
 import type { StandaloneController } from './standalone.ts';
 import { ensurePrivateDir } from './state/files.ts';
@@ -67,12 +71,20 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
   const settings = new LocalConfigStore({ dataDir: normalized.dataDir, config: normalized, logger });
   const bindings = new DirectBindingStore({ dataDir: normalized.dataDir, logger });
   const owners = new OwnerStore({ dataDir: normalized.dataDir, logger });
+  const documents = new DocumentStore({ dataDir: normalized.dataDir, logger });
   const listing = new ListingStore({ dataDir: normalized.dataDir, logger });
   // 默认工作区目录与状态目录分开：会话的 cwd 不该能读到 App Secret。
   const workspaces = new Workspaces({ dir: resolveDefaultWorkspace(), logger });
 
   /** 当前连接的整套对象；凭据变化时整套重建。 */
   let stack: LarkStack | null = null;
+  /** 应用权限缓存：面板展示与工具注册共用。 */
+  const permissions = new PermissionRegistry((error) => {
+    logger.error?.('权限监听器失败', error instanceof Error ? error.message : String(error));
+  });
+  const permissionRefresh = new PermissionRefresher(permissions, () =>
+    stack === null ? null : { appInfo: stack.appInfo, appId: stack.app.appId },
+  );
   let service: MySuperagentService | undefined;
   let coreHandle: BridgeHandle | undefined;
   let controller: StandaloneController | null = null;
@@ -80,6 +92,8 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
   let botOpenId: string | undefined;
   /** 这个 open_id 属于哪个 App：换应用/晚到的自检不能覆盖。 */
   let botOpenIdFor: string | undefined;
+  /** 上一次「接入飞书」开关；null = 还没收到设置（load 前读 current 会抛错）。 */
+  let lastEnabled: boolean | null = null;
 
   /** 当前是否应该把消息交给核心（面板开关开 + 服务在）。 */
   const coreEnabled = (): boolean => service !== undefined && settings.current.superagent;
@@ -127,7 +141,11 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
     runtime.setSink(undefined);
     stack?.dispose();
     stack = null;
+    permissions.reset();
   };
+
+  /** 读一次当前应用的权限；失败由注册表记成可读原因，不把连接带崩。 */
+  const refreshPermissions = (): Promise<void> => permissionRefresh.run();
 
   const sync = (app: LarkCredentials | null): void => {
     if (app === null) {
@@ -150,9 +168,10 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
       features: () => (coreEnabled() ? service?.protocol.features ?? [] : ['owner-images', 'owner-files']),
       // 核心声明 owner-lookup 时，非主人消息不下载媒体；没有核心/没有该能力时交给独立模式自己判。
       onOwner: (sender, chatId, chatType) => {
-        // 主动发送优先单聊：群里说话只更新「还没有任何会话」时的兜底。
-        const current = owners.peek();
-        if (current !== null && current.openId === sender && chatType !== 'p2p') return;
+        // 主动发送（三个工具、提醒、`/lark`）只该落到主人单聊：群会话的 chatId 一旦
+        // 写进 owner.json，模型产出、本机文件和提醒就会发到群里。回复路由另有
+        // `senderChats`，不依赖这里，所以非单聊一律不记。
+        if (chatType !== 'p2p') return;
         void owners.remember(sender, chatId).catch((error: unknown) => {
           logger.debug?.('镜像主人身份失败', error instanceof Error ? error.message : String(error));
         });
@@ -168,6 +187,7 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
       },
       botOpenId: () => botOpenId,
       ownerOpenId: () => owners.peek()?.openId,
+      mediaDir: () => workspaces.pathOf(settings.current.directWorkspaceId),
       chatFor: (sender) => {
         const owner = owners.peek();
         return owner !== null && owner.openId === sender ? owner.chatId : undefined;
@@ -194,7 +214,10 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
     runtime.setSink(stack.sink);
     applyRouting();
     // 连接关着的时候不查：测试与纯离线环境不该因为一次自检去联网。
-    if (settings.current.enabled) void learnBotIdentity(app);
+    if (settings.current.enabled) {
+      void learnBotIdentity(app);
+      void refreshPermissions();
+    }
   };
 
   /** 查一次机器人身份：@ 提及要靠它区分「@机器人」与「@别人」；失败只降级不报错。 */
@@ -223,7 +246,12 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
       }),
     onChange: ({ app }) => sync(app),
     onSettings: (saved) => {
+      // 纯设置改动不会触发 onChange（sync），所以「先绑凭据、后开接入」时权限
+      // 一直是未读取、工具退回全量。这里补一次重读；重复开关由刷新去重兜住。
+      const reopened = shouldRefreshPermissions(lastEnabled, saved.enabled);
+      lastEnabled = saved.enabled;
       applyRouting();
+      if (reopened) void refreshPermissions();
       reminders.configure({ enabled: saved.questionReminders, delayMinutes: saved.questionDelayMinutes });
       longTasks.configure({
         enabled: saved.longTaskReminders,
@@ -384,6 +412,8 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
     registration,
     workspaces,
     reminders,
+    permissions,
+    refreshPermissions,
     logger,
     onProbe: (check, app) => {
       if (check.ok && check.botOpenId !== undefined && check.botOpenId !== '' && stack?.app.appId === app.appId) {
@@ -411,10 +441,28 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
     },
   });
 
+  // 模型工具：发消息、图片、文档读写。tools 服务不在时静默跳过，插件仍可只做 IM 桥。
+  injectOptional(ctx, 'tools', (scope) => {
+    const registry = scope.tools as ToolRegistryLike | undefined;
+    if (registry === undefined || typeof registry.register !== 'function') return;
+    const dispose = startAgentToolSync({
+      registry,
+      config: normalized,
+      getStack: () => stack,
+      owners,
+      docs: documents,
+      logger,
+      permissions,
+    });
+    scope.effect?.(() => dispose, 'dsh-im-lark: 模型工具');
+  });
+
   try {
     await ensurePrivateDir(normalized.dataDir);
     // 提前读一次主人身份：重启后核心可能在下一条入站消息之前就回交付。
     await owners.get();
+    // 文档登记表同理：删除守卫要能在第一轮工具调用前回答。
+    await documents.load();
   } catch (error) {
     logger.error?.('初始化状态目录失败', error instanceof Error ? error.message : String(error));
   }

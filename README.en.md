@@ -17,8 +17,8 @@ The two modes are mutually exclusive: the core is used only when "Use my super a
 
 ## Features
 
-- **Inbound**: text, rich text, images, files; voice, video and stickers get an explicit notice instead of being dropped silently
-- **Outbound**: Markdown cards and images; long answers are split by both character count and card size limits
+- **Inbound**: text, rich text, images and files; images and files are saved to the plugin workspace (the session working directory in standalone mode) and their local paths are included in the message; voice, video and stickers get an explicit notice instead of being dropped silently
+- **Outbound**: Markdown cards, images and files; long answers are split by both character count and card size limits
 - **Quoted replies**: answers quote the message that triggered them, in DMs and groups alike
 - **Processing feedback**: an incoming message gets a `Get` reaction first; `DONE` is added to the original message only after the answer is actually delivered, and the two stay side by side. Being queued is not completion (the core queues the message and runs the task asynchronously). In core mode the plugin follows the core's `completes` markers (stall notices, dispatch receipts and transfer confirmations never carry them; cancelled, failed, approval-rejected or token-limit-truncated rounds do not carry them either, because they have no normal answer; older cores do not send them at all). Standalone mode aligns reactions per turn, and reminder answers are marked at settlement time (when only some questions are answered the reminder is still waiting, so no `DONE`). On failure only `Get` remains — never a false "done". Each message is marked once. Feishu has no official "typing" API
 - **Card updates**: streaming answers update the same card in place; after platform limits (14 days, 5 QPS per card) a new card is sent
@@ -26,6 +26,7 @@ The two modes are mutually exclusive: the core is used only when "Use my super a
 - **Groups**: only messages that @mention the bot are handled (only the @-scoped group permissions are requested); the whole group is never read
 - **Task reminders**: in standalone mode, a long turn (30 minutes by default) sends a reminder with elapsed time and conclusion when it ends; a failed or externally aborted turn is reported immediately with the original error. A stop pressed by the owner is not a failure
 - **Panel**: create an app with one scan on the Web plugin page, or enter App ID / App Secret manually; see connection state, toggle send/receive and core mode, change message behaviour; in standalone mode, adjust in-turn steering, session workspace, question/approval reminders and long-task reminders
+- **Permission awareness**: after binding, the plugin reads the app's enabled permissions and registers model tools accordingly; a collapsed "Bot permissions" card shows the chat/doc permission count in its title once bound, and expands to the enabled tools plus the matching chat/document scopes
 
 > Question cards have been verified in a real Feishu tenant in both standalone and core mode, in **both shapes — one question and several questions inside one form**: single and multi select are distinguished by card copy, several questions are laid out as ①②③ with bold headings, and a submission returns the checked options plus the "other" input per question. Rejected answers give visible feedback in both modes: a card that can still be answered is **re-rendered whole** with the reason (Feishu form submissions are one-shot; a text-only hint would leave the card unclickable), previously checked and typed content is restored, and you can adjust and submit again; a card that can no longer be answered becomes invalid and loses its checkboxes. `Get` / `DONE` reactions and card layout vary slightly with tenant settings; what you see is what the platform does.
 
@@ -74,6 +75,13 @@ The created app still needs its permissions and event subscriptions confirmed (n
    - `im:message:send_as_bot` (send messages as the bot)
    - `im:resource` (upload/download images and files)
    - Reaction permissions (optional): the reaction-related scopes in the console. Missing them does not break the main flow; the "processing" hint degrades to not being sent
+   - Cloud docs (optional, for the model tools): `docx:document:readonly`, `docx:document:write_only`,
+     `docx:document.block:convert`, `wiki:node:read`; add `docx:document` to create documents,
+     `drive:drive` to delete them, and `docs:permission.member:create` to share a document with the owner.
+     After adding scopes, **create and publish a version**, otherwise they do not take effect
+   - Read the permission list (for the panel): `application:application:self_manage`. Without it the
+     permission card shows a read failure and tools fall back to the full set; existing send/receive
+     behaviour is unaffected
 4. **Events & callbacks**:
    - "Event subscriptions": choose the **long connection** mode and subscribe to `im.message.receive_v1`;
    - "Callback configuration": add `card.action.trigger` (needed for card interactions), also over the long connection
@@ -100,9 +108,54 @@ Static config lives in the profile patch; restart to apply:
     longTaskReminders: true # standalone: send a completion reminder when a turn exceeds the threshold
     longTaskMinutes: 30     # long-task threshold (1–1440 minutes)
     failureReminders: true  # standalone: report a failed or externally aborted turn immediately
+    agentTools: true        # register model tools (send messages/images/files, read/write cloud docs)
+    docBaseUrl: ''          # prefix for generated doc links, e.g. https://x.feishu.cn; empty falls back to the file list
+    docFolderToken: ''      # app folder for new documents; empty uses the app root
 ```
 
 Items editable in the panel are written to `$DSH_HOME/.dsh-im-lark/config.json` and survive a reinstall. Credentials live in `credentials.json` (directory 0700, file 0600); logs and errors only ever show the last six characters of the App ID. The panel shows the full App ID and binding time; the Secret is never echoed.
+
+## Model tools
+
+The plugin exposes its existing capabilities as model tools, available to agents in both Web and IM sessions:
+
+| Tool | Effect |
+| --- | --- |
+| `lark_send_message` | Render Markdown as a Feishu card and send it to the owner's DM, with an optional title |
+| `lark_send_image` | Send a local image to the owner's DM (png/jpg/jpeg/webp/gif, ≤10 MB) |
+| `lark_send_file` | Send a local file to the owner's DM (≤30 MB, type inferred from the extension) |
+| `lark_doc_read` | Read docx plain text by URL or token; `include_blocks` also returns blocks and `block_id`s |
+| `lark_doc_create` | Create a docx with Markdown, then try to add the owner as a collaborator |
+| `lark_doc_append` | Append Markdown to an existing docx |
+| `lark_doc_update` | Replace the text of one text block (get `block_id` via `lark_doc_read` first) |
+| `lark_doc_delete` | Delete a document **created by this plugin**; only IDs recorded in `documents.json` are accepted |
+
+The send tools have no `to` parameter: the recipient is always the owner. `lark_send_message` sends a card
+rather than plain text, so headings, lists, code blocks, quotes and tables render as Markdown; images and
+files are uploaded before sending.
+
+Doc tools use the app identity only, so new documents live in the app's cloud space. For the owner to see one in the web UI, the app must
+add them as a collaborator (`docs:permission.member:create`); creation attempts this automatically and only
+warns on failure. To read an existing owner document, the owner must add the app via "… → More → Add document app".
+Reading a `/wiki/` link also needs `wiki:node:read` (or `wiki:wiki:readonly`).
+`lark_doc_read` truncates plain text at 20,000 characters and returns at most 500 blocks.
+
+Tools are not always registered as a full set: after binding, the plugin reads the app permissions and
+registers only tools whose scopes are satisfied (only scopes usable by a tenant token count — user-only
+scopes are not treated as granted); if reading fails it keeps the full set as a fallback.
+The "Bot permissions" card is collapsed by default, shows the permission count in its title once bound,
+and expands to the enabled tools plus only **chat and cloud-document** scopes (grouped as "Chat" and
+"Cloud documents"). Use "Refresh permissions" after changing scopes to re-read immediately. Other scope
+categories are not shown in this card.
+
+> All eight tools are registered and unit-tested. On 2026-12-02 the Markdown card, image and file send
+> paths were verified against a real tenant; create, read, append, update-block and delete were verified
+> on a scratch document, which was then cleaned up. If reading permissions fails, the full tool set is
+> still used as a fallback.
+
+This phase covers chat sending, inbound images/files and cloud-document operations. Group management,
+message management, sheets/bitable, wiki, calendar and similar capabilities are out of scope; see
+[`docs/design/一期范围与后续能力.md`](docs/design/一期范围与后续能力.md) for the follow-up plan.
 
 ## Standalone commands
 
@@ -130,9 +183,17 @@ The recipient is always the "owner": in standalone mode the first person who DMs
 ## Scope notes
 
 - Standalone: while a question or tool approval is waiting for the owner, the plugin sends a Feishu reminder (delay configurable): single questions with options are answered by tapping the card; multi-question, approval and free-form input still use text (reply with a number or the option text). Long-task completion reminders remain the core's job.
-- Standalone: received files only get a notice; their contents are not fed into the session. Images are attached as input.
+- Standalone: images are attached as input; both images and files are first saved to the plugin workspace and their absolute paths are included in the message. File contents are not forwarded as input directly, but the model can read them by path.
+- Core mode saves images/files to the plugin workspace and includes their paths too; images are also passed to the core through the protocol. In core mode the **session directory is decided by the core**: the plugin only guarantees the attachments live in its own workspace and reports absolute paths — whether the session can read them depends on the host's file-access policy.
+- Inbound attachments live in `<workspace>/inbox/<messageId>/` and are kept for 7 days or 50 message folders, whichever comes first; only plugin-created folders in that directory are cleaned.
 - In core mode `DONE` first translates the inbound `messageId` from the core into a platform message id; that table keeps only the latest 500 entries (bounded to avoid unbounded memory): after a plugin restart, or when a message is reported complete more than 500 inbound messages later, the id cannot be resolved and no `DONE` is added — this only affects the completion reaction, never answer delivery.
 - IM cards carry a whole group of questions (protocol limit: 10) in one submission, so a prompt never splits into several cards and never leaves a card that looks clickable but can never be completed. Approvals still go back to the Web UI; beyond 200 components or 28 KB the delivery degrades to a plain-text card that still lists the questions and options.
+
+## Security boundaries
+
+- Proactive sending (the three send tools, reminders, `/lark`, `dsh-lark-send`) only targets the owner's **direct chat**: an @ in a group affects replies only and never changes the recipient.
+- `lark_send_file` / `lark_send_image` accept any absolute local path the model supplies except the plugin state directory (credentials such as `credentials.json` are rejected by real path, so symlinks do not get around it) — that is both the capability and an exfiltration surface. Turn `agentTools` off when the model should not be able to send local files at all.
+- Inbound attachments are stored only for the **owner**: when the owner is known, only that person; when unknown, only direct chats — group attachments are never written to disk. Failed writes are reported in the message instead of being dropped silently.
 
 ## Limits (platform-determined, not implementation choices)
 

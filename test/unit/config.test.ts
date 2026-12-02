@@ -115,3 +115,18 @@ test('设置：文件损坏时不抛错，回落到默认值', async () => {
     assert.equal((await store.load()).enabled, true);
   });
 });
+
+test('配置：agentTools 默认开；docBaseUrl 去尾斜杠；docFolderToken 收窄', () => {
+  const base = normalizePluginConfig({});
+  assert.equal(base.agentTools, true);
+  assert.equal(base.docBaseUrl, undefined);
+  assert.equal(base.docFolderToken, undefined);
+
+  assert.equal(normalizePluginConfig({ agentTools: false }).agentTools, false);
+  assert.equal(
+    normalizePluginConfig({ docBaseUrl: ' https://x.feishu.cn/// ' }).docBaseUrl,
+    'https://x.feishu.cn',
+  );
+  assert.equal(normalizePluginConfig({ docFolderToken: ' fld1 ' }).docFolderToken, 'fld1');
+  assert.equal(normalizePluginConfig({ docFolderToken: '   ' }).docFolderToken, undefined);
+});
