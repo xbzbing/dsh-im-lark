@@ -346,3 +346,67 @@ export function baseUrlOf(domain: LarkDomain): string {
 export function summarizeAction(action: LarkCardAction): string {
   return `card.action ${action.messageId} ${JSON.stringify(action.value)}`;
 }
+
+/** 换取访问凭证响应里本插件用到的字段。 */
+interface TenantTokenResponse {
+  code?: number;
+  msg?: string;
+  access_token?: string;
+  tenant_access_token?: string;
+}
+
+/**
+ * 应用身份换取 `tenant_access_token`。
+ *
+ * 凭据自检与指令面板都要这一步，放在平台层只写一份：两边对「新旧响应字段」与
+ * 「错误码文案」的判断必须一致，否则同一份密钥会在两处得到不同结论。
+ * @param app - 已保存的应用凭据。
+ * @param options.fetch - 测试注入；默认全局 fetch。
+ * @param options.timeoutMs - 单次请求超时。
+ * @returns 可用的访问凭证。
+ */
+export async function fetchTenantAccessToken(
+  app: { appId: string; appSecret: string; domain: LarkDomain },
+  options: { fetch?: typeof globalThis.fetch; timeoutMs?: number } = {},
+): Promise<string> {
+  const doFetch = options.fetch ?? globalThis.fetch;
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  let response: Response;
+  let body: TenantTokenResponse;
+  try {
+    response = await doFetch(`${baseUrlOf(app.domain)}/open-apis/auth/v3/tenant_access_token/internal`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+      body: JSON.stringify({ app_id: app.appId, app_secret: app.appSecret }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    body = (await response.json()) as TenantTokenResponse;
+  } catch (error) {
+    // 网络、超时与网关错误都收敛成同一句前缀，调用方只判 ok 与否。
+    throw new Error(`换取访问凭证失败：${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (typeof body.code !== 'number') throw new Error('换取访问凭证失败：响应不是预期的信封');
+  if (body.code !== 0) throw new Error(describeTokenError(body.code, body.msg));
+  // 新版返回 `access_token`（JWT），旧版是 `tenant_access_token`；两种都认。
+  const value = body.access_token ?? body.tenant_access_token;
+  if (typeof value !== 'string' || value === '') throw new Error('换取访问凭证失败：响应里没有凭证');
+  return value;
+}
+
+/** 访问凭证错误码 → 可读原因（不落平台原文，避免把内部信息带给用户）。 */
+export function describeTokenError(code: number, message?: string): string {
+  switch (code) {
+    case 10003:
+    case 10014:
+      return 'App ID 或 App Secret 不正确';
+    case 10012:
+    case 10013:
+      return '应用不存在或已被停用';
+    case 99991661:
+    case 99991663:
+      return '访问凭证无效';
+    default:
+      return `换取访问凭证失败：${message ?? `错误码 ${code}`}`;
+  }
+}

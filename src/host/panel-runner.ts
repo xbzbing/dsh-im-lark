@@ -1,0 +1,138 @@
+/**
+ * `/` 指令面板的调度：按当前模式取期望清单、去重、单飞、失败可重试。
+ *
+ * 为什么要单飞：面板同步会先删后建；两次并发（启动 + 打开开关、或换凭据）读到
+ * 彼此半成品都会把面板删空。这里让同一时刻只有一个同步在跑，其间来的请求合并成
+ * 一个「待跑」，结束后按最新清单再跑一次。
+ *
+ * 为什么要按模式取清单：接入核心后消息由核心接住，核心只认自己的命令表；拿独立
+ * 模式的清单去广告会点出「未知命令」，删掉核心的 `/compact` 更糟。核心模式下清单
+ * 直接来自桥契约的 `commands()`，拿不到就不接管面板（不删任何东西）。
+ */
+
+import type { LarkLogger } from './lark/connection.ts';
+import type { LarkCredentials } from './lark/types.ts';
+import { syncSlashPanel } from './slash-panel.ts';
+import type { SlashCommandSpec, SyncPanelResult } from './slash-panel.ts';
+import type { CommandInfo } from './protocol.ts';
+
+/** 核心命令 → 面板条目的图标；没列到的用通用键。 */
+const CORE_ICONS: Readonly<Record<string, string>> = {
+  help: 'promptword_outlined',
+  new: 'chat-ai_outlined',
+  sessions: 'chat-ai_outlined',
+  send: 'promptword_outlined',
+  stop: 'clear_outlined',
+  compact: 'ai-block_outlined',
+  status: 'ai-functions_outlined',
+  trace: 'ai-functions_outlined',
+  quiet: 'ai-functions_outlined',
+  weekly: 'ai-functions_outlined',
+  daily: 'ai-functions_outlined',
+};
+
+/**
+ * 核心命令表 → 面板条目。
+ *
+ * 核心只给中文描述，英文就用同一句（面板默认中文）；`help` 挪到最后，它是最低频
+ * 的入口。空表返回空数组，调用方据此决定不接管面板。
+ */
+export function corePanelCommands(commands: readonly CommandInfo[]): SlashCommandSpec[] {
+  const mapped = commands.flatMap((entry): SlashCommandSpec[] => {
+    const command = entry.name.trim();
+    if (command === '') return [];
+    const description = entry.description.trim() === '' ? entry.usage.trim() : entry.description.trim();
+    return [{
+      command,
+      zh: description,
+      en: description,
+      icon: CORE_ICONS[command] ?? 'skill_outlined',
+    }];
+  });
+  const help = mapped.filter((entry) => entry.command === 'help');
+  return [...mapped.filter((entry) => entry.command !== 'help'), ...help];
+}
+
+export interface SlashPanelRunnerOptions {
+  logger?: LarkLogger;
+  /** 当前模式下的期望清单；空数组表示这次不接管面板。 */
+  commands: () => readonly SlashCommandSpec[];
+  fetch?: typeof globalThis.fetch;
+  intervalMs?: number;
+  deleteIntervalMs?: number;
+  /** 测试注入的等待。 */
+  delay?: (ms: number) => Promise<void>;
+}
+
+/** 一条期望清单的去重键：应用 + 条目顺序 + 文案 + 图标。 */
+function keyOf(app: LarkCredentials, commands: readonly SlashCommandSpec[]): string {
+  const body = commands.map((entry) => `${entry.command}\u0001${entry.zh}\u0001${entry.en}\u0001${entry.icon}`).join('\u0002');
+  return `${app.appId}\u0000${body}`;
+}
+
+export class SlashPanelRunner {
+  readonly #options: SlashPanelRunnerOptions;
+  #app: LarkCredentials | null = null;
+  #lastResult: SyncPanelResult | null = null;
+  /** 上一次确认对齐成功的清单键；清单没变就不重复读平台。 */
+  #aligned = '';
+  #inflight: Promise<void> | null = null;
+  /** 同步期间来的请求：不排队具体内容，结束后按最新清单再跑一次。 */
+  #pending = false;
+
+  constructor(options: SlashPanelRunnerOptions) {
+    this.#options = options;
+  }
+
+  /** 换应用（或断开）：旧的对齐记录作废，下次会重新读平台。 */
+  setApp(app: LarkCredentials | null): void {
+    if (this.#app?.appId === app?.appId && this.#app?.domain === app?.domain) return;
+    this.#app = app;
+    this.#aligned = '';
+  }
+
+  /** 请求一次对齐；并发调用合并，清单没变且上次成功时直接返回。 */
+  schedule(): void {
+    const app = this.#app;
+    if (app === null) return;
+    const commands = this.#options.commands();
+    if (commands.length === 0) return;
+    const key = keyOf(app, commands);
+    if (key === this.#aligned) return;
+    if (this.#inflight !== null) {
+      this.#pending = true;
+      return;
+    }
+
+    this.#inflight = this.#run(app, commands, key).finally(() => {
+      this.#inflight = null;
+      if (!this.#pending) return;
+      this.#pending = false;
+      this.schedule();
+    });
+  }
+
+  /** 等当前同步结束（测试与停机用）。 */
+  async drain(): Promise<void> {
+    while (this.#inflight !== null) await this.#inflight;
+  }
+
+  /** 最近一次同步结果（面板展示/排查用）；没跑过为 null。 */
+  lastResult(): SyncPanelResult | null {
+    return this.#lastResult;
+  }
+
+  async #run(app: LarkCredentials, commands: readonly SlashCommandSpec[], key: string): Promise<void> {
+    const result = await syncSlashPanel({
+      app,
+      commands,
+      ...(this.#options.logger === undefined ? {} : { logger: this.#options.logger }),
+      ...(this.#options.fetch === undefined ? {} : { fetch: this.#options.fetch }),
+      ...(this.#options.intervalMs === undefined ? {} : { intervalMs: this.#options.intervalMs }),
+      ...(this.#options.deleteIntervalMs === undefined ? {} : { deleteIntervalMs: this.#options.deleteIntervalMs }),
+      ...(this.#options.delay === undefined ? {} : { delay: this.#options.delay }),
+    });
+    this.#lastResult = result;
+    if (result.ok) this.#aligned = key;
+  }
+}

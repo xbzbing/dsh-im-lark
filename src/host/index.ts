@@ -15,7 +15,6 @@
 import { LocalConfigStore, normalizePluginConfig } from './config.ts';
 import type { ToolRegistryLike } from './agent-tools.ts';
 import { startAgentToolSync } from './agent-tool-sync.ts';
-import { probeCredentials } from './state/credentials.ts';
 import type { PluginConfig } from './config.ts';
 import { injectOptional, resolveLogger } from './host-context.ts';
 import type { PluginContext } from './host-context.ts';
@@ -25,11 +24,14 @@ import { registerPanelRpc } from './panel-host.ts';
 import { registerApp, sdkFactories } from './lark/sdk.ts';
 import { AppRegistration } from './registration.ts';
 import type { LarkCredentials } from './lark/types.ts';
-import type { BridgeHandle, BridgeHealth, MySuperagentService } from './protocol.ts';
+import type { BridgeHealth, MySuperagentService } from './protocol.ts';
 import { LarkRuntime } from './runtime.ts';
 import type { RuntimeStatus } from './runtime.ts';
 import { createLarkStack } from './stack.ts';
-import { syncSlashPanel } from './slash-panel.ts';
+import { BotIdentity } from './bot-identity.ts';
+import { SlashPanelRunner, corePanelCommands } from './panel-runner.ts';
+import { CoreRouting } from './routing.ts';
+import { SLASH_COMMANDS } from './slash-panel.ts';
 import type { ModelCatalog } from './standalone-models.ts';
 import type { LarkStack } from './stack.ts';
 import { PermissionRefresher, PermissionRegistry, shouldRefreshPermissions } from './permissions.ts';
@@ -88,57 +90,34 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
     stack === null ? null : { appInfo: stack.appInfo, appId: stack.app.appId },
   );
   let service: MySuperagentService | undefined;
-  let coreHandle: BridgeHandle | undefined;
   let controller: StandaloneController | null = null;
   /** 宿主模型目录：`/models` 与 `/model` 用；宿主没有 `llm` 服务时为 null。 */
   let llmCatalog: ModelCatalog | null = null;
   /** 机器人自己的 open_id：@ 提及要靠它区分「@机器人」与「@别人」。 */
-  let botOpenId: string | undefined;
-  /** 这个 open_id 属于哪个 App：换应用/晚到的自检不能覆盖。 */
-  let botOpenIdFor: string | undefined;
+  const botIdentity = new BotIdentity();
   /** 上一次「接入飞书」开关；null = 还没收到设置（load 前读 current 会抛错）。 */
   let lastEnabled: boolean | null = null;
+  /** 上一次「接入超级助理」开关：模式切换要重排指令面板。 */
+  let lastSuperagent: boolean | null = null;
 
   /** 当前是否应该把消息交给核心（面板开关开 + 服务在）。 */
   const coreEnabled = (): boolean => service !== undefined && settings.current.superagent;
 
-  const registerCore = (): void => {
-    if (!coreEnabled() || stack === null || coreHandle !== undefined) return;
-    try {
-      const handle = service!.bridges.register(stack.bridge.provider);
-      coreHandle = handle;
-      stack.bridge.attach(handle);
-      logger.info?.('已接入「我的超级助理」');
-    } catch (error) {
-      // account 形状不合法、同一 account 重复注册等；不把插件带崩，面板仍可见。
-      logger.warn?.('接入「我的超级助理」失败', error instanceof Error ? error.message : String(error));
-    }
-  };
-
-  const unregisterCore = (): void => {
-    if (coreHandle === undefined) return;
-    coreHandle = undefined;
-    // detach 会 dispose 核心给的句柄，注册表随之摘掉 provider。
-    stack?.bridge.detach();
-    logger.info?.('已断开「我的超级助理」');
-  };
-
   /**
-   * 两种模式互斥：开关开着且服务在才把消息交给核心，否则走独立模式。
-   * 注册/摘除都做成幂等，凭据重建后可以按当前模式重新接上。
+   * 输入框 `/` 面板：清单随模式变。核心模式读核心的命令表（桥契约），拿不到就不
+   * 接管；独立模式用本插件自己的命令表。同步由 runner 去重、单飞、失败可重试。
    */
-  const applyRouting = (): void => {
-    if (coreEnabled()) {
-      registerCore();
-      // 接入核心后由核心发卡片；在等的提醒交回 Web，避免两边同时打扰。
-      reminders.cancelAll('已接入核心，由核心处理');
-    } else {
-      unregisterCore();
-    }
-  };
+  const panel = new SlashPanelRunner({
+    logger,
+    commands: () => {
+      if (!coreEnabled()) return SLASH_COMMANDS;
+      return corePanelCommands(routing.handle?.commands?.() ?? []);
+    },
+  });
 
   const teardown = (): void => {
-    unregisterCore();
+    routing.dispose();
+    panel.setApp(null);
     // 连接要重建：在等的提醒先交回 Web，别让主人对着一条不会再被接收的提醒作答。
     reminders.cancelAll('飞书连接已重建');
     longTasks.clear();
@@ -147,6 +126,16 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
     stack = null;
     permissions.reset();
   };
+
+  /** 两种模式互斥：开关开着且核心服务在场才把消息交给核心，否则走独立模式。 */
+  const routing = new CoreRouting({
+    coreEnabled,
+    service: () => service,
+    stack: () => stack,
+    logger,
+    cancelReminders: (reason) => reminders.cancelAll(reason),
+    onChanged: () => panel.schedule(),
+  });
 
   /** 读一次当前应用的权限；失败由注册表记成可读原因，不把连接带崩。 */
   const refreshPermissions = (): Promise<void> => permissionRefresh.run();
@@ -159,10 +148,7 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
     if (stack !== null && sameApp(stack.app, app)) return;
 
     teardown();
-    if (botOpenIdFor !== app.appId) {
-      botOpenId = undefined;
-      botOpenIdFor = app.appId;
-    }
+    botIdentity.setApp(app.appId);
     stack = createLarkStack({
       app,
       config: normalized,
@@ -183,13 +169,13 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
       isOwner: (sender) => {
         if (!coreEnabled() || service?.protocol.features?.includes('owner-lookup') !== true) return undefined;
         try {
-          return coreHandle?.isOwner(sender);
+          return routing.handle?.isOwner(sender);
         } catch {
           // 核心判定失败时退回「先收下」，别让一条消息卡死整条队列。
           return undefined;
         }
       },
-      botOpenId: () => botOpenId,
+      botOpenId: () => botIdentity.get(),
       ownerOpenId: () => owners.peek()?.openId,
       mediaDir: () => workspaces.pathOf(settings.current.directWorkspaceId),
       chatFor: (sender) => {
@@ -217,28 +203,17 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
       health: () => bridgeHealth(runtime.status().connection.state),
     });
     runtime.setSink(stack.sink);
-    applyRouting();
+    panel.setApp(app);
+    routing.apply();
     // 连接关着的时候不查：测试与纯离线环境不该因为一次自检去联网。
     if (settings.current.enabled) {
-      void learnBotIdentity(app);
+      void botIdentity.learn(app, logger);
       void refreshPermissions();
-      // 输入框 `/` 面板是应用级状态：对齐成插件自己的命令并按频率排序，失败只记日志。
-      void syncSlashPanel({ app, logger });
+      panel.schedule();
     }
   };
 
   /** 查一次机器人身份：@ 提及要靠它区分「@机器人」与「@别人」；失败只降级不报错。 */
-  const learnBotIdentity = async (app: LarkCredentials): Promise<void> => {
-    try {
-      const check = await probeCredentials({ app });
-      if (check.ok && check.botOpenId !== undefined && check.botOpenId !== '' && botOpenIdFor === app.appId) {
-        botOpenId = check.botOpenId;
-      }
-    } catch (error) {
-      logger.debug?.('读取机器人身份失败', error instanceof Error ? error.message : String(error));
-    }
-  };
-
   const runtime = new LarkRuntime({
     config: normalized,
     logger,
@@ -256,9 +231,18 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
       // 纯设置改动不会触发 onChange（sync），所以「先绑凭据、后开接入」时权限
       // 一直是未读取、工具退回全量。这里补一次重读；重复开关由刷新去重兜住。
       const reopened = shouldRefreshPermissions(lastEnabled, saved.enabled);
+      const wasEnabled = lastEnabled;
+      const wasSuperagent = lastSuperagent;
       lastEnabled = saved.enabled;
-      applyRouting();
+      lastSuperagent = saved.superagent;
+      routing.apply();
       if (reopened) void refreshPermissions();
+      // 打开「接入飞书」或切换接入核心都不会走 onChange：这里补一次面板同步，
+      // 否则「先绑凭据、后开开关」的用户永远看不到对齐后的面板。
+      if ((saved.enabled && wasEnabled === false) || saved.superagent !== wasSuperagent) {
+        if (saved.enabled && stack !== null) panel.setApp(stack.app);
+        panel.schedule();
+      }
       reminders.configure({ enabled: saved.questionReminders, delayMinutes: saved.questionDelayMinutes });
       longTasks.configure({
         enabled: saved.longTaskReminders,
@@ -347,13 +331,13 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
 
     service = injected;
     runtime.setCoreAvailable(true);
-    applyRouting();
+    routing.apply();
 
     scope.effect?.(
       () => () => {
         if (service === injected) service = undefined;
         runtime.setCoreAvailable(false);
-        unregisterCore();
+        routing.dispose();
       },
       'dsh-im-lark: 核心撤销',
     );
@@ -431,9 +415,8 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
     refreshPermissions,
     logger,
     onProbe: (check, app) => {
-      if (check.ok && check.botOpenId !== undefined && check.botOpenId !== '' && stack?.app.appId === app.appId) {
-        botOpenId = check.botOpenId;
-        botOpenIdFor = app.appId;
+      if (check.ok && check.botOpenId !== undefined && check.botOpenId !== '') {
+        botIdentity.remember(app.appId, check.botOpenId);
       }
     },
   });

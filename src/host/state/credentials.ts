@@ -15,7 +15,7 @@ import { join } from 'node:path';
 
 import type { LarkLogger } from '../lark/connection.ts';
 import type { LarkCredentialCheck, LarkCredentials, LarkCredentialSummary, LarkDomain } from '../lark/types.ts';
-import { baseUrlOf } from '../lark/api.ts';
+import { baseUrlOf, fetchTenantAccessToken } from '../lark/api.ts';
 import { readJsonIfPresent, writePrivateFile } from './files.ts';
 
 /** 凭据文件名。 */
@@ -120,15 +120,6 @@ export class CredentialStore {
 }
 
 /** 平台响应的最小形状。 */
-interface TokenResponse {
-  code?: number;
-  msg?: string;
-  access_token?: string;
-  tenant_access_token?: string;
-  expire?: number;
-  expires_in?: number;
-}
-
 interface BotInfoResponse {
   code?: number;
   msg?: string;
@@ -157,27 +148,12 @@ export async function probeCredentials(options: ProbeOptions): Promise<LarkCrede
 
   let token: string;
   try {
-    const response = await doFetch(`${base}/open-apis/auth/v3/tenant_access_token/internal`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json; charset=utf-8' },
-      body: JSON.stringify({ app_id: options.app.appId, app_secret: options.app.appSecret }),
-      signal: AbortSignal.timeout(timeoutMs),
+    token = await fetchTenantAccessToken(options.app, {
+      ...(options.fetch === undefined ? {} : { fetch: doFetch }),
+      timeoutMs,
     });
-    if (!response.ok) {
-      return { ok: false, error: `换取访问凭证失败：HTTP ${response.status}` };
-    }
-    const body = (await response.json()) as TokenResponse;
-    if (typeof body.code === 'number' && body.code !== 0) {
-      return { ok: false, error: describeTokenError(body.code, body.msg) };
-    }
-    // 新版返回 `access_token`（JWT），旧版是 `tenant_access_token`；两种都认。
-    const value = body.access_token ?? body.tenant_access_token;
-    if (typeof value !== 'string' || value === '') {
-      return { ok: false, error: '换取访问凭证失败：响应里没有凭证' };
-    }
-    token = value;
   } catch (error) {
-    return { ok: false, error: `换取访问凭证失败：${(error as Error).message}` };
+    return { ok: false, error: (error as Error).message };
   }
 
   try {
@@ -198,22 +174,6 @@ export async function probeCredentials(options: ProbeOptions): Promise<LarkCrede
   } catch (error) {
     // 凭证已经换到了，说明密钥没问题；机器人信息查不到多半是能力没开，按可读原因返回。
     return { ok: false, error: `读取机器人信息失败：${(error as Error).message}` };
-  }
-}
-
-function describeTokenError(code: number, message?: string): string {
-  switch (code) {
-    case 10003:
-    case 10014:
-      return 'App ID 或 App Secret 不正确';
-    case 10012:
-    case 10013:
-      return '应用不存在或已被停用';
-    case 99991661:
-    case 99991663:
-      return '访问凭证无效';
-    default:
-      return `换取访问凭证失败：${message ?? `错误码 ${code}`}`;
   }
 }
 
