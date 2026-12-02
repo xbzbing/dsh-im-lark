@@ -150,7 +150,7 @@ function sendImageTool(deps: AgentToolDeps): AgentToolDefinition {
       if (!['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(extension)) {
         throw new Error('只支持 png/jpg/jpeg/webp/gif 图片');
       }
-      const bytes = await readLocalFile(path, MAX_UPLOAD_IMAGE_BYTES, '图片', exec.signal);
+      const bytes = await readLocalFile(path, MAX_UPLOAD_IMAGE_BYTES, '图片', exec.signal, denyOptions(deps));
       const stack = stackOf(deps);
       const result = await stack.sendOwnerImage({ bytes, fileName: basename(path) });
       if (!result.ok) throw new Error(result.error ?? '发送失败');
@@ -184,7 +184,7 @@ function sendFileTool(deps: AgentToolDeps): AgentToolDefinition {
     },
     async execute(args, exec) {
       const path = requireString(args, 'path');
-      const bytes = await readLocalFile(path, MAX_UPLOAD_FILE_BYTES, '文件', exec.signal);
+      const bytes = await readLocalFile(path, MAX_UPLOAD_FILE_BYTES, '文件', exec.signal, denyOptions(deps));
       const fileName = basename(path);
       const stack = stackOf(deps);
       const result = await stack.sendOwnerFile({ bytes, fileName });
@@ -418,6 +418,11 @@ function stackOf(deps: AgentToolDeps): LarkStack {
     throw new Error('飞书未就绪：先在插件面板配置 App ID / App Secret，并确认连接已启动');
   }
   return stack;
+}
+
+/** 状态目录里有 App Secret 与主人身份，不能被「发本机文件」这条路径读出去。 */
+function denyOptions(deps: AgentToolDeps): { denyDirs: string[] } {
+  return { denyDirs: [deps.config.dataDir] };
 }
 
 function requireString(args: unknown, key: string): string {
