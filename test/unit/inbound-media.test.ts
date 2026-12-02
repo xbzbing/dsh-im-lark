@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdir, readFile, stat } from 'node:fs/promises';
+import { mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
-import { saveInboundMedia } from '../../src/host/inbound-media.ts';
+import { pruneInbox, saveInboundMedia } from '../../src/host/inbound-media.ts';
 import { withTempDir } from './helpers/temp.ts';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
@@ -48,6 +48,51 @@ test('入站附件：同名附件加序号，不互相覆盖', async () => {
       saved.images.map((path) => path.slice(path.lastIndexOf('/') + 1)),
       ['图片.png', '图片-2.png'],
     );
+  });
+});
+
+test('入站附件：大小写不同的同名附件也加序号（大小写不敏感文件系统）', async () => {
+  await withTempDir(async (dir) => {
+    const saved = await saveInboundMedia({
+      dir: dir.path,
+      messageId: 'om_case',
+      images: [
+        { mediaType: 'image/png', data: Buffer.from([1]).toString('base64'), name: 'Image.png' },
+        { mediaType: 'image/png', data: Buffer.from([2]).toString('base64'), name: 'image.png' },
+      ],
+    });
+
+    assert.equal(saved.failed, 0);
+    assert.notEqual(saved.images[0], saved.images[1]);
+    assert.deepEqual(await readFile(saved.images[0]!), Buffer.from([1]));
+    assert.deepEqual(await readFile(saved.images[1]!), Buffer.from([2]));
+  });
+});
+
+test('入站附件：清理过保留期与超出条数上限的旧目录', async () => {
+  await withTempDir(async (dir) => {
+    const now = Date.now();
+    const day = 24 * 60 * 60 * 1000;
+    const make = async (name: string, ageMs: number) => {
+      const path = dir.at('inbox', name);
+      await mkdir(path, { recursive: true });
+      await writeFile(`${path}/a.png`, 'x');
+      const stamp = new Date(now - ageMs);
+      await utimes(path, stamp, stamp);
+      return path;
+    };
+
+    const old = await make('om_old', 10 * day);
+    const recent = await make('om_recent', day);
+    const middle = await make('om_middle', 3 * day);
+
+    assert.equal(await pruneInbox(dir.path, { now }), 1, '超过 7 天的目录被删');
+    await assert.rejects(stat(old));
+    assert.equal((await stat(recent)).isDirectory(), true);
+
+    assert.equal(await pruneInbox(dir.path, { now, keepMax: 1 }), 1, '超出台数上限的按时间淘汰');
+    assert.equal((await stat(recent)).isDirectory(), true);
+    await assert.rejects(stat(middle));
   });
 });
 

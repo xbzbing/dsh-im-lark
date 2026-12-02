@@ -16,7 +16,7 @@ import type { LarkLogger } from './lark/connection.ts';
 import type { LarkCardAction, LarkInboundMessage } from './lark/types.ts';
 import type { InboundBody, InboundFileRef, InboundImageRef } from './inbound.ts';
 import { parseCardAction, parseMessageEvent } from './inbound.ts';
-import { saveInboundMedia } from './inbound-media.ts';
+import { pruneInbox, saveInboundMedia } from './inbound-media.ts';
 import type { SavedInboundMedia } from './inbound-media.ts';
 import type { LarkBridge } from './bridge.ts';
 import type { AcceptResult, OwnerFile, OwnerImage, OwnerMessageDraft } from './protocol.ts';
@@ -26,6 +26,9 @@ import { addReaction, REACTION_ACK } from './reactions.ts';
 import { SeenStore } from './state/seen.ts';
 
 const TEXT_MAX = 20_000;
+
+/** 清理旧附件的最小间隔：每条消息都扫一次目录没必要。 */
+const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 
 /** 图片类型白名单：只有这几种能当 `image` 交给核心。 */
 const KNOWN_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
@@ -87,6 +90,7 @@ export class InboundPipeline {
   readonly #claimCard: InboundPipelineOptions['claimCard'];
   readonly #fallback: InboundPipelineOptions['fallback'];
   #chain: Promise<void> = Promise.resolve();
+  #prunedAt = 0;
 
   constructor(options: InboundPipelineOptions) {
     this.#api = options.api;
@@ -244,7 +248,8 @@ export class InboundPipeline {
 
     const images = canImages ? await this.#downloadImages(message, body.images, notes) : [];
     const files = canFiles ? await this.#downloadFiles(message, body.files, notes) : [];
-    const saved = await this.#saveMedia(message, images, files);
+    const persist = this.#canPersistMedia(message);
+    const saved = persist ? await this.#saveMedia(message, images, files) : undefined;
     const extras: string[] = [];
     if (saved !== undefined && saved.images.length + saved.files.length > 0) {
       const paths = [
@@ -255,6 +260,9 @@ export class InboundPipeline {
     }
     if (saved !== undefined && saved.failed > 0) {
       extras.push('（有附件保存到工作区失败）');
+    }
+    if (!persist && images.length + files.length > 0) {
+      extras.push('（附件未保存到工作区：还没确认主人身份）');
     }
     extras.push(...notes);
     // 说明放在正文前面：正文超长被截断时，附件路径与失败原因不能跟着被切掉。
@@ -284,17 +292,45 @@ export class InboundPipeline {
     const dir = this.#mediaDir?.();
     if (dir === undefined || dir.trim() === '') return undefined;
     try {
-      return await saveInboundMedia({
+      const saved = await saveInboundMedia({
         dir,
         messageId: message.messageId,
         images,
         files,
         logger: this.#logger,
       });
+      if (saved.images.length + saved.files.length > 0) this.#maybePrune(dir);
+      return saved;
     } catch (error) {
       this.#logger.warn?.('入站附件保存失败', error instanceof Error ? error.message : String(error));
       return { images: [], files: [], failed: images.length + files.length };
     }
+  }
+
+  /**
+   * 是否把附件落盘。
+   *
+   * 设计口径是「只处理主人发来的图片/文件」：主人已知时只认本人；主人还不知道时
+   * 只认单聊（独立模式的第一条私聊还没走完认主人流程），群消息一律不落盘，避免
+   * 陌生人的附件堆进用户工作区。
+   */
+  #canPersistMedia(message: LarkInboundMessage): boolean {
+    const trusted = this.#isOwner?.(message.senderOpenId);
+    if (trusted === false) return false;
+    const owner = this.#ownerOpenId();
+    if (owner !== undefined && owner !== '') return owner === message.senderOpenId;
+    if (trusted === true) return true;
+    return message.chatType === 'p2p';
+  }
+
+  /** 顺手清一次旧附件目录；节流到一小时一次，失败不影响当前消息。 */
+  #maybePrune(dir: string): void {
+    const now = this.#now();
+    if (now - this.#prunedAt < PRUNE_INTERVAL_MS) return;
+    this.#prunedAt = now;
+    void pruneInbox(dir, { now, logger: this.#logger }).catch((error: unknown) => {
+      this.#logger.warn?.('清理入站附件失败', error instanceof Error ? error.message : String(error));
+    });
   }
 
   async #downloadImages(message: LarkInboundMessage, refs: readonly InboundImageRef[], notes: string[]): Promise<OwnerImage[]> {

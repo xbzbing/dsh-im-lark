@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, stat, writeFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
 import { createLarkBridge } from '../../src/host/bridge.ts';
@@ -397,6 +397,29 @@ test('流水线：落盘目录不可写时补一句说明，消息照常交付',
     assert.equal(received.length, 1);
     assert.match(received[0]!.text, /保存到工作区失败/);
     assert.equal(received[0]!.images?.length, 1);
+  });
+});
+
+test('流水线：还没确认主人时，群消息的附件不落盘', async () => {
+  await withTempDir(async (dir) => {
+    const { pipeline, received } = setup({
+      features: ['owner-images'],
+      mediaDir: () => dir.path,
+    });
+    pipeline.handleMessage(
+      messageEvent({
+        chatType: 'group',
+        messageType: 'image',
+        content: JSON.stringify({ image_key: 'img_1' }),
+        mentions: [{ key: '@_user_1', name: '机器人', id: { open_id: 'ou_bot' }, mentioned_type: 'bot' }],
+      }),
+    );
+    await pipeline.drain();
+
+    assert.equal(received.length, 1);
+    assert.match(received[0]!.text, /未保存到工作区/);
+    assert.equal(received[0]!.images?.length, 1, '协议字段照常交给核心');
+    await assert.rejects(stat(dir.at('inbox', 'om_1')), /ENOENT/);
   });
 });
 
