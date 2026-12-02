@@ -137,6 +137,7 @@ files are uploaded before sending.
 Doc tools use the app identity only, so new documents live in the app's cloud space. For the owner to see one in the web UI, the app must
 add them as a collaborator (`docs:permission.member:create`); creation attempts this automatically and only
 warns on failure. To read an existing owner document, the owner must add the app via "… → More → Add document app".
+Reading a `/wiki/` link also needs `wiki:node:read` (or `wiki:wiki:readonly`).
 `lark_doc_read` truncates plain text at 20,000 characters and returns at most 500 blocks.
 
 Tools are not always registered as a full set: after binding, the plugin reads the app permissions and

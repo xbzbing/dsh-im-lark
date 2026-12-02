@@ -149,6 +149,7 @@ dsh plugin --profile web add file:/绝对路径/dsh-im-lark
 文档工具只用应用身份：新建的文档在「应用云空间」，
 要主人在网页端看到，需要 `docs:permission.member:create` 把它加为协作者（创建时会自动尝试，
 失败只给警告）；读主人已有的文档，则需要所有者在文档「… → 更多 → 添加文档应用」里把应用加进去。
+读 `/wiki/` 链接还需要 `wiki:node:read`（或 `wiki:wiki:readonly`）。
 `lark_doc_read` 的纯文本截断到 20,000 字符，块列表最多 500 条。
 
 工具不是无条件全部注册：绑定后插件读取应用权限，只注册 scope 满足条件的工具；读取失败时保留全量
