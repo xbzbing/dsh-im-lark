@@ -158,7 +158,8 @@ export async function handleSendCommand(
     host.watcher.remove(picked.sessionId);
     const detail = error instanceof Error ? error.message : String(error);
     host.logger.warn?.('独立模式投递提交失败', detail);
-    await host.reply(`没能把消息交给会话：${detail}`);
+    // 宿主原文可能带端点与内部路径：只进日志，飞书只给固定原因。
+    await host.reply('没能把消息交给会话：会话没有接受或宿主报错，请稍后再试。');
     return false;
   }
 

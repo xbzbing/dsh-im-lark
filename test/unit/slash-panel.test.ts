@@ -438,3 +438,44 @@ test('指令面板：command_id 含点号也能删除（白名单只挡路径分
   assert.equal(result.ok, true, result.error);
   assert.ok(fake.calls.some((call) => call.method === 'DELETE' && call.url.endsWith('/cmd.1-2')));
 });
+
+test('指令面板：响应缺 data/items 时当失败，不盲目创建', async () => {
+  for (const payload of [{ code: 0 }, { code: 0, data: {} }, { code: 0, data: { items: 'nope' } }]) {
+    const calls: Call[] = [];
+    const fakeFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({ method: init?.method ?? 'GET', url });
+      if (url.endsWith('/tenant_access_token/internal')) {
+        return new Response(JSON.stringify({ code: 0, tenant_access_token: 't' }), { status: 200 });
+      }
+      return new Response(JSON.stringify(payload), { status: 200 });
+    }) as unknown as typeof globalThis.fetch;
+
+    const result = await syncSlashPanel({ app: APP, commands: SLASH_COMMANDS, fetch: fakeFetch, delay: async () => {} });
+    assert.equal(result.ok, false, JSON.stringify(payload));
+    assert.equal(result.created, 0);
+    assert.ok(
+      calls.every((call) => !(call.method === 'POST' && call.url === ENDPOINT)),
+      '不该盲建',
+    );
+  }
+});
+
+test('指令面板：平台谎报成功（没真建）时复核给出原因，不当作已对齐', async () => {
+  const fake = new FakeFeishu();
+  const originalCreate = fake.fetch;
+  let lied = 0;
+  // 前 11 次创建都返回成功但不落库：模拟网关/并发把创建吞掉。
+  const lyingFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (url === ENDPOINT && (init?.method ?? 'GET') === 'POST' && lied < SLASH_COMMANDS.length) {
+      lied += 1;
+      return new Response(JSON.stringify({ code: 0 }), { status: 200 });
+    }
+    return originalCreate(input, init);
+  }) as unknown as typeof globalThis.fetch;
+
+  const result = await syncSlashPanel({ app: APP, commands: SLASH_COMMANDS, fetch: lyingFetch, delay: async () => {} });
+  assert.equal(result.ok, false);
+  assert.match(result.error ?? '', /复核后面板仍未对齐/u);
+});

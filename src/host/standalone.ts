@@ -103,7 +103,9 @@ export class StandaloneChat {
       onSelected: (selection) => {
         this.#modelProvider = selection.provider;
         this.#model = selection.model;
-        if (selection.reasoningEffort !== undefined) this.#reasoningEffort = selection.reasoningEffort;
+        // 始终写入：`undefined` 表示「这次切换去掉了显式等级」，不能保留旧值，
+        // 否则回执说「已改用默认」而状态里还挂着旧等级。
+        this.#reasoningEffort = selection.reasoningEffort;
       },
       reply: (text) => this.#reply(text),
       logger: this.#logger,

@@ -38,8 +38,13 @@ export const SLASH_COMMANDS: readonly SlashCommandSpec[] = [
   { command: 'help', zh: '命令说明', en: 'Show help', icon: 'promptword_outlined' },
 ];
 
-/** 核心模式的命令名（`dsh-my-superagent` 的 `COMMANDS`）。只用于「清理另一套清单」，
- * 不用于创建；核心实际命令表仍以 `bridge.commands()` 为准，拿不到就用这份兜底。 */
+/**
+ * 核心模式命令名的**静态快照**（`dsh-my-superagent` 的 `COMMANDS`，2026-12-03 核对）。
+ *
+ * 只用于「清理另一套清单」的集合，不用于创建：创建始终以 `bridge.commands()` 为准。
+ * 核心以后新增命令不会自动进这里（其残留清不掉），删掉命令也不会自动移除（仍会被
+ * 接管）；改核心命令表时同步维护这份快照。
+ */
 const CORE_COMMANDS: readonly string[] = [
   'help', 'pair', 'status', 'sessions', 'new', 'compact', 'send', 'trace',
   'stop', 'quiet', 'intents', 'weekly', 'daily',

@@ -118,7 +118,7 @@ export class SlashCommandsClient {
    */
   async remove(commandId: string): Promise<'deleted' | 'missing'> {
     // id 来自平台，但它是拼进 URL 路径的：只挡路径分隔符与空段，不猜平台 id 的字符集。
-    if (commandId === '' || /[/\\?#\s]/u.test(commandId) || commandId.includes('..')) {
+    if (commandId === '' || commandId === '.' || /[/\\?#\s]/u.test(commandId) || commandId.includes('..')) {
       throw new SlashCommandError('指令 id 形状不认识，跳过删除');
     }
     try {

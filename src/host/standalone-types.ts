@@ -40,7 +40,7 @@ export interface StandaloneController extends SessionLister {
     provider: string;
     model: string;
     reasoningEffort?: string;
-  }): Promise<{ selected?: { provider?: string; model?: string } }>;
+  }): Promise<{ selected?: { provider?: string; model?: string; reasoningEffort?: string } }>;
 }
 
 /** 独立模式的装配参数（`standalone.ts` 只留编排，类型放这里）。 */

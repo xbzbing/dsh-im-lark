@@ -35,7 +35,7 @@ export interface ModelCommandHost {
   binding: () => DirectBinding | null;
   /** 当前模型与（上一轮实际用的）推理等级；可能为空。 */
   current: () => { provider: string; model: string; reasoningEffort?: string };
-  /** 切换成功后回写当前选择；`reasoningEffort` 没传表示保持原样。 */
+  /** 切换成功后回写当前选择；`reasoningEffort` 没传表示「这次没有显式等级」。 */
   onSelected: (selection: { provider: string; model: string; reasoningEffort?: string }) => void;
   reply: (text: string) => Promise<unknown>;
   logger?: LarkLogger;
@@ -138,21 +138,23 @@ export class ModelCommands {
     const effort = this.#host.current().reasoningEffort;
     try {
       const selected = await this.#switchTo(controller, binding.sessionId, resolved, effort);
-      this.#host.onSelected({ ...selected, ...(effort === undefined ? {} : { reasoningEffort: effort }) });
+      this.#host.onSelected(selected);
       await this.#host.reply(`已切换到 ${selected.provider}/${selected.model}。`);
       return;
     } catch (first) {
-      // 目标模型可能不支持当前推理等级（宿主直接拒绝，不做降级）。去掉强度重试一次：
-      // 用户要的是切模型，不该被一个可选的等级卡死。
       if (effort === undefined) {
         await this.#reportFailure(first, resolved);
         return;
       }
+      // 目标模型可能不接受当前推理等级（宿主直接拒绝，不做降级）。去掉强度重试
+      // 一次：用户要的是切模型，不该被一个可选的等级卡死。失败原因不武断归因，
+      // 只在回执里说明「已去掉原等级重试」。
+      this.#host.logger?.debug?.('带推理等级切换失败，去掉后重试', `${resolved.provider}/${resolved.model}：${errorDetail(first)}`);
       try {
         const selected = await this.#switchTo(controller, binding.sessionId, resolved, undefined);
         this.#host.onSelected(selected);
         await this.#host.reply(
-          `已切换到 ${selected.provider}/${selected.model}（目标模型不支持原推理等级 ${effort}，已改用默认）。`,
+          `已切换到 ${selected.provider}/${selected.model}（已去掉原推理等级 ${effort}，改用目标模型的默认）。`,
         );
       } catch (second) {
         await this.#reportFailure(second, resolved);
@@ -160,13 +162,18 @@ export class ModelCommands {
     }
   }
 
-  /** 调宿主 `selectModel`；返回归一化后的选择。 */
+  /**
+   * 调宿主 `selectModel`；返回归一化后的选择。
+   *
+   * `reasoningEffort` 取宿主回显（宿主可能归一化），没回显时沿用请求值；传
+   * `undefined` 表示「这次不要显式等级」，返回里也不带。
+   */
   async #switchTo(
     controller: StandaloneController,
     sessionId: string,
     target: { provider: string; model: string },
     effort: string | undefined,
-  ): Promise<{ provider: string; model: string }> {
+  ): Promise<{ provider: string; model: string; reasoningEffort?: string }> {
     if (typeof controller.selectModel !== 'function') {
       throw Object.assign(new Error('宿主不支持切换模型'), { code: 'model/unsupported' });
     }
@@ -179,7 +186,10 @@ export class ModelCommands {
     const selected = result?.selected;
     const provider = typeof selected?.provider === 'string' && selected.provider !== '' ? selected.provider : target.provider;
     const model = typeof selected?.model === 'string' && selected.model !== '' ? selected.model : target.model;
-    return { provider, model };
+    const effective = typeof selected?.reasoningEffort === 'string' && selected.reasoningEffort !== ''
+      ? selected.reasoningEffort
+      : effort;
+    return { provider, model, ...(effective === undefined ? {} : { reasoningEffort: effective }) };
   }
 
   /** 失败回执：只给错误码与固定建议，宿主原文只进日志。 */

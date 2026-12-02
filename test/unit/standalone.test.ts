@@ -1597,7 +1597,15 @@ test('模型：目标模型不支持原推理等级时去掉强度重试一次',
     const select = inbound();
     await h.chat.handleInbound(select, draftOf(select, '/model 1'));
     assert.deepEqual(calls, ['max', undefined]);
-    assert.match(h.deliveries.at(-1)!.text, /已切换到 p1\/m-a（目标模型不支持原推理等级 max，已改用默认）/u);
+    assert.match(h.deliveries.at(-1)!.text, /已切换到 p1\/m-a（已去掉原推理等级 max，改用目标模型的默认）/u);
+
+    // 回退后状态里不能还挂着旧等级：无参 /model 不该再显示它，下一次切换也不带。
+    const current = inbound();
+    await h.chat.handleInbound(current, draftOf(current, '/model'));
+    assert.doesNotMatch(h.deliveries.at(-1)!.text, /推理等级/u);
+    const again = inbound();
+    await h.chat.handleInbound(again, draftOf(again, '/model 1'));
+    assert.deepEqual(calls, ['max', undefined, undefined]);
   });
 });
 
