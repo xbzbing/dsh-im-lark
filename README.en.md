@@ -17,7 +17,7 @@ The two modes are mutually exclusive: the core is used only when "Use my super a
 
 ## Features
 
-- **Inbound**: text, rich text, images and files; images and files are saved to the session workspace and their local paths are included in the message; voice, video and stickers get an explicit notice instead of being dropped silently
+- **Inbound**: text, rich text, images and files; images and files are saved to the plugin workspace (the session working directory in standalone mode) and their local paths are included in the message; voice, video and stickers get an explicit notice instead of being dropped silently
 - **Outbound**: Markdown cards, images and files; long answers are split by both character count and card size limits
 - **Quoted replies**: answers quote the message that triggered them, in DMs and groups alike
 - **Processing feedback**: an incoming message gets a `Get` reaction first; `DONE` is added to the original message only after the answer is actually delivered, and the two stay side by side. Being queued is not completion (the core queues the message and runs the task asynchronously). In core mode the plugin follows the core's `completes` markers (stall notices, dispatch receipts and transfer confirmations never carry them; cancelled, failed, approval-rejected or token-limit-truncated rounds do not carry them either, because they have no normal answer; older cores do not send them at all). Standalone mode aligns reactions per turn, and reminder answers are marked at settlement time (when only some questions are answered the reminder is still waiting, so no `DONE`). On failure only `Get` remains — never a false "done". Each message is marked once. Feishu has no official "typing" API
@@ -141,7 +141,8 @@ Reading a `/wiki/` link also needs `wiki:node:read` (or `wiki:wiki:readonly`).
 `lark_doc_read` truncates plain text at 20,000 characters and returns at most 500 blocks.
 
 Tools are not always registered as a full set: after binding, the plugin reads the app permissions and
-registers only tools whose scopes are satisfied; if reading fails it keeps the full set as a fallback.
+registers only tools whose scopes are satisfied (only scopes usable by a tenant token count — user-only
+scopes are not treated as granted); if reading fails it keeps the full set as a fallback.
 The "Bot permissions" card is collapsed by default, shows the permission count in its title once bound,
 and expands to the enabled tools plus only **chat and cloud-document** scopes (grouped as "Chat" and
 "Cloud documents"). Use "Refresh permissions" after changing scopes to re-read immediately. Other scope
@@ -182,10 +183,17 @@ The recipient is always the "owner": in standalone mode the first person who DMs
 ## Scope notes
 
 - Standalone: while a question or tool approval is waiting for the owner, the plugin sends a Feishu reminder (delay configurable): single questions with options are answered by tapping the card; multi-question, approval and free-form input still use text (reply with a number or the option text). Long-task completion reminders remain the core's job.
-- Standalone: images are attached as input; both images and files are first saved to the workspace and their local paths are included in the message. File contents are not forwarded as input directly, but the model can read them by path.
-- Core mode saves images/files to the workspace and includes their paths too; images are also passed to the core through the protocol. A model that supports images sees them directly; otherwise the paths are available for follow-up tools.
+- Standalone: images are attached as input; both images and files are first saved to the plugin workspace and their absolute paths are included in the message. File contents are not forwarded as input directly, but the model can read them by path.
+- Core mode saves images/files to the plugin workspace and includes their paths too; images are also passed to the core through the protocol. In core mode the **session directory is decided by the core**: the plugin only guarantees the attachments live in its own workspace and reports absolute paths — whether the session can read them depends on the host's file-access policy.
+- Inbound attachments live in `<workspace>/inbox/<messageId>/` and are kept for 7 days or 50 message folders, whichever comes first; only plugin-created folders in that directory are cleaned.
 - In core mode `DONE` first translates the inbound `messageId` from the core into a platform message id; that table keeps only the latest 500 entries (bounded to avoid unbounded memory): after a plugin restart, or when a message is reported complete more than 500 inbound messages later, the id cannot be resolved and no `DONE` is added — this only affects the completion reaction, never answer delivery.
 - IM cards carry a whole group of questions (protocol limit: 10) in one submission, so a prompt never splits into several cards and never leaves a card that looks clickable but can never be completed. Approvals still go back to the Web UI; beyond 200 components or 28 KB the delivery degrades to a plain-text card that still lists the questions and options.
+
+## Security boundaries
+
+- Proactive sending (the three send tools, reminders, `/lark`, `dsh-lark-send`) only targets the owner's **direct chat**: an @ in a group affects replies only and never changes the recipient.
+- `lark_send_file` / `lark_send_image` accept any absolute local path the model supplies except the plugin state directory (credentials such as `credentials.json` are rejected by real path, so symlinks do not get around it) — that is both the capability and an exfiltration surface. Turn `agentTools` off when the model should not be able to send local files at all.
+- Inbound attachments are stored only for the **owner**: when the owner is known, only that person; when unknown, only direct chats — group attachments are never written to disk. Failed writes are reported in the message instead of being dropped silently.
 
 ## Limits (platform-determined, not implementation choices)
 

@@ -106,7 +106,7 @@
   "direct.steer": "回合内插话",
   "direct.steerHint": "普通消息与 /send 在目标回合正在跑时直接插进当前回合；关掉则排队等这一轮结束。/queue 始终排队，不受此开关影响。",
   "direct.workspace": "会话工作区",
-  "direct.workspaceHint": "新会话建在这里，入站图片/文件也存到这里；会话改完发 /new 生效。",
+  "direct.workspaceHint": "独立模式的新会话建在这里，入站图片/文件也存到这里；会话改完发 /new 生效。",
   "direct.workspaceDefault": "默认（飞书会话）",
   "direct.workspaceMissing": "已选择的工作区不存在",
   "direct.workspaceUnavailable": "宿主没有提供工作区服务",

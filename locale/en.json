@@ -106,7 +106,7 @@
   "direct.steer": "Steer the running turn",
   "direct.steerHint": "Regular messages and /send join a running turn; turn this off to queue until the turn ends. /queue always queues and ignores this switch.",
   "direct.workspace": "Session workspace",
-  "direct.workspaceHint": "New sessions and inbound images/files go here; send /new to apply to the session.",
+  "direct.workspaceHint": "Standalone sessions and inbound images/files go here; send /new to apply to the session.",
   "direct.workspaceDefault": "Default (Lark session)",
   "direct.workspaceMissing": "The selected workspace no longer exists",
   "direct.workspaceUnavailable": "The host provides no workspace service",
