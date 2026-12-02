@@ -12,7 +12,7 @@ import iconUrl from '../../assets/icon.svg';
 import { ConfirmDialog } from './confirm.ts';
 import { ENDPOINTS, REFRESH_INTERVAL_MS, REGISTER_POLL_MS } from './constants.ts';
 import { dotOf, errorText, isContractMismatch } from './logic.ts';
-import type { Translate } from './locales.ts';
+import type { LarkKey, Translate } from './locales.ts';
 import { h, useCallback, useEffect, useRef, useState } from './platform.ts';
 import { RegisterDialog, RegisterEntry } from './register.ts';
 import type { RegistrationSnapshot } from './register.ts';
@@ -52,7 +52,25 @@ interface Snapshot {
     lastError?: { at: number; message: string };
   };
   config: { domain: string; maxText: number };
+  permissions: {
+    scopes: Array<{ scope: string; description: string; level: number; category: 'chat' | 'doc' }>;
+    tools: string[];
+    checkedAt: number | null;
+    error?: string;
+  };
 }
+
+/** 工具名 → 面板文案；顺序与 host 注册顺序一致。 */
+const TOOL_LABELS: Readonly<Record<string, LarkKey>> = Object.freeze({
+  lark_send_message: 'permissions.tool.lark_send_message',
+  lark_send_image: 'permissions.tool.lark_send_image',
+  lark_send_file: 'permissions.tool.lark_send_file',
+  lark_doc_read: 'permissions.tool.lark_doc_read',
+  lark_doc_create: 'permissions.tool.lark_doc_create',
+  lark_doc_append: 'permissions.tool.lark_doc_append',
+  lark_doc_update: 'permissions.tool.lark_doc_update',
+  lark_doc_delete: 'permissions.tool.lark_doc_delete',
+});
 
 /** 面板的工作区候选；宿主没有这个服务时 available=false。 */
 interface WorkspaceCatalog {
@@ -87,6 +105,8 @@ export function LarkSettingsPanel(props: any) {
   const [credentialsExpanded, setCredentialsExpanded] = useState<boolean | null>(null);
   /** 独立模式卡片是否展开：null 跟随「是否接入超级助理」自动决定。 */
   const [directExpanded, setDirectExpanded] = useState<boolean | null>(null);
+  /** 机器人权限卡片：默认收起，不跟随绑定状态自动展开。 */
+  const [permissionsExpanded, setPermissionsExpanded] = useState(false);
   /** 对话框是否还开着：发起授权是异步的，关掉之后回来的结果要自己取消。 */
   const registerOpenRef = useRef(false);
   const [workspaces, setWorkspaces] = useState<WorkspaceCatalog | null>(null);
@@ -320,6 +340,11 @@ export function LarkSettingsPanel(props: any) {
     });
   };
 
+  const refreshPermissions = () => {
+    if (snapshot?.status.appIdTail === null || snapshot === null) return;
+    void run('permissions', async () => rpcCall<Snapshot>(ENDPOINTS.permissionsRefresh), t('permissions.refreshed'));
+  };
+
   const clearCredentials = () => {
     if (snapshot?.status.appIdTail === null || snapshot === null) return;
     setClearOpen(true);
@@ -351,6 +376,28 @@ export function LarkSettingsPanel(props: any) {
   /** 接入超级助理后，独立模式的会话与两处提醒都交给核心，卡片默认收起。 */
   const coreActive = settings?.superagent === true;
   const directOpen = directExpanded ?? !coreActive;
+  const permissions = snapshot?.permissions;
+  const permissionsBusy = busy === 'permissions';
+  const permissionsCount = permissions !== undefined && permissions.checkedAt !== null ? permissions.scopes.length : null;
+  const enabledTools = permissions?.tools ?? [];
+  const permissionsTitle = credentialsConfigured && permissionsCount !== null
+    ? t('permissions.titleWithCount', { count: permissionsCount })
+    : t('permissions.title');
+  const permissionsHint = !credentialsConfigured
+    ? t('permissions.unbound')
+    : permissions?.error !== undefined
+      ? t('permissions.error', { message: permissions.error })
+      : permissionsCount !== null
+        ? t('permissions.summary', { count: permissionsCount, tools: enabledTools.length })
+        : permissionsBusy
+          ? t('permissions.reading')
+          : t('permissions.unread');
+  const permissionGroups = permissions === undefined
+    ? []
+    : [
+        { key: 'chat', title: t('permissions.category.chat'), scopes: permissions.scopes.filter((scope) => scope.category === 'chat') },
+        { key: 'doc', title: t('permissions.category.doc'), scopes: permissions.scopes.filter((scope) => scope.category === 'doc') },
+      ].filter((group) => group.scopes.length > 0);
 
   return h(
     'div',
@@ -542,6 +589,116 @@ export function LarkSettingsPanel(props: any) {
         t('behavior.typing'),
         t('behavior.typingHint'),
       ),
+    ),
+
+    h(
+      'section',
+      { className: 'lark-card' },
+      h(
+        'div',
+        { className: 'lark-card-head' },
+        h(
+          'div',
+          { className: 'lark-card-heading' },
+          h('div', { className: 'lark-card-title' }, permissionsTitle),
+          !permissionsExpanded ? h('div', { className: 'lark-card-hint' }, permissionsHint) : null,
+        ),
+        h(
+          Button,
+          {
+            variant: 'ghost',
+            className: 'lark-disclosure',
+            'aria-expanded': permissionsExpanded,
+            'aria-controls': 'lark-permissions-body',
+            onClick: () => setPermissionsExpanded(!permissionsExpanded),
+          },
+          permissionsExpanded ? t('common.collapse') : t('common.expand'),
+          IconChevronDown === null ? null : h(IconChevronDown, { size: 14 }),
+        ),
+      ),
+      permissionsExpanded
+        ? h(
+            'div',
+            { id: 'lark-permissions-body', className: 'lark-card-body' },
+            h('div', { className: 'lark-card-hint' }, t('permissions.hint')),
+            !credentialsConfigured ? h('div', { className: 'lark-card-hint' }, t('permissions.unbound')) : null,
+            credentialsConfigured && permissions?.error !== undefined
+              ? h('div', { className: 'lark-banner', 'data-tone': 'error' }, t('permissions.error', { message: permissions.error }))
+              : null,
+            credentialsConfigured
+              ? h(
+                  'div',
+                  { className: 'lark-group' },
+                  h('div', { className: 'lark-group-title' }, t('permissions.tools')),
+                  h(
+                    'div',
+                    { className: 'lark-card-hint' },
+                    t('permissions.toolsValue', { enabled: enabledTools.length, total: Object.keys(TOOL_LABELS).length }),
+                  ),
+                  h(
+                    'div',
+                    { className: 'lark-permission-tools' },
+                    enabledTools.map((name) =>
+                      h(Pill, { key: name }, TOOL_LABELS[name] === undefined ? name : t(TOOL_LABELS[name])),
+                    ),
+                  ),
+                  h('div', { className: 'lark-card-hint' }, t('permissions.filtered')),
+                )
+              : null,
+            credentialsConfigured
+              ? h(
+                  'div',
+                  { className: 'lark-group' },
+                  h(
+                    'div',
+                    { className: 'lark-group-title' },
+                    permissionsCount === null
+                      ? t('permissions.scopes')
+                      : `${t('permissions.scopes')}（${permissionsCount}）`,
+                  ),
+                  permissionsCount === 0 ? h('div', { className: 'lark-card-hint' }, t('permissions.empty')) : null,
+                  permissions !== undefined && permissions.scopes.length > 0
+                    ? h(
+                        'div',
+                        { className: 'lark-permissions-list' },
+                        permissionGroups.map((group) =>
+                          h(
+                            'div',
+                            { className: 'lark-permission-category', key: group.key },
+                            h(
+                              'div',
+                              { className: 'lark-permission-category-title' },
+                              `${group.title}（${group.scopes.length}）`,
+                            ),
+                            group.scopes.map((scope) =>
+                              h(
+                                'div',
+                                { className: 'lark-permission-row', key: scope.scope },
+                                h('div', { className: 'lark-permission-scope lark-mono' }, scope.scope),
+                                scope.description === '' ? null : h('div', { className: 'lark-permission-desc' }, scope.description),
+                              ),
+                            ),
+                          ),
+                        ),
+                      )
+                    : null,
+                )
+              : null,
+            h(
+              'div',
+              { className: 'lark-actions' },
+              h(
+                Button,
+                {
+                  variant: 'outline',
+                  disabled: !credentialsConfigured || permissionsBusy,
+                  onClick: refreshPermissions,
+                },
+                permissionsBusy ? t('permissions.refreshing') : t('permissions.refresh'),
+              ),
+            ),
+          )
+        : null,
     ),
 
     h(

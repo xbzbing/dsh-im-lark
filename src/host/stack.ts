@@ -13,13 +13,15 @@ import type { LarkBridge } from './bridge.ts';
 import { InboundPipeline } from './inbound-pipeline.ts';
 import { createSdkLarkApi } from './lark/api.ts';
 import type { LarkApi, SdkClientLike } from './lark/api.ts';
+import { createSdkLarkAppInfoApi, unavailableAppInfoApi } from './lark/app-info.ts';
+import type { LarkAppInfoApi, SdkAppInfoClientLike } from './lark/app-info.ts';
 import { createSdkLarkDocsApi, unavailableDocsApi } from './lark/docs.ts';
 import type { LarkDocsApi, SdkDocsClientLike } from './lark/docs.ts';
 import type { LarkLogger } from './lark/connection.ts';
 import { createSdkClient } from './lark/sdk.ts';
 import type { LarkCredentials } from './lark/types.ts';
 import { OutboundChannel } from './outbound.ts';
-import type { OutboundImage } from './outbound.ts';
+import type { OutboundFile, OutboundImage } from './outbound.ts';
 import type { BridgeHealth, OwnerMessageDraft } from './protocol.ts';
 import { addReaction, REACTION_DONE } from './reactions.ts';
 import { SeenStore } from './state/seen.ts';
@@ -68,6 +70,8 @@ export interface LarkStackOptions {
   createApi?: (app: LarkCredentials) => LarkApi;
   /** 测试注入；默认用同一个 SDK 客户端建文档端口。 */
   createDocsApi?: (app: LarkCredentials) => LarkDocsApi;
+  /** 测试注入；默认用同一个 SDK 客户端建应用信息端口。 */
+  createAppInfoApi?: (app: LarkCredentials) => LarkAppInfoApi;
   now?: () => number;
 }
 
@@ -82,6 +86,7 @@ export interface LarkStack {
   readonly app: LarkCredentials;
   readonly api: LarkApi;
   readonly docs: LarkDocsApi;
+  readonly appInfo: LarkAppInfoApi;
   readonly bridge: LarkBridge;
   readonly pipeline: InboundPipeline;
   readonly standalone: StandaloneChat;
@@ -92,6 +97,8 @@ export interface LarkStack {
   sendOwnerMessage(input: { text: string; title?: string }): Promise<OwnerSendResult>;
   /** 给主人发一张图片（工具用）。 */
   sendOwnerImage(input: { bytes: Uint8Array; fileName: string }): Promise<OwnerSendResult>;
+  /** 给主人发一个本机文件（工具用）。 */
+  sendOwnerFile(input: { bytes: Uint8Array; fileName: string }): Promise<OwnerSendResult>;
   /** 主动给主人发一张可作答的卡片；没有主人或发送失败时返回 null。 */
   sendCard(card: Card): Promise<string | null>;
   /** 把已发出的卡片改成终态；失败由调用方决定吞掉还是记日志。 */
@@ -114,6 +121,10 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
     ?? (sdkClient === undefined
       ? unavailableDocsApi('没有注入文档端口')
       : createSdkLarkDocsApi({ client: sdkClient as unknown as SdkDocsClientLike }));
+  const appInfo = options.createAppInfoApi?.(app)
+    ?? (sdkClient === undefined
+      ? unavailableAppInfoApi('没有注入应用信息端口')
+      : createSdkLarkAppInfoApi({ client: sdkClient as unknown as SdkAppInfoClientLike }));
 
   // 「处理状态表情」开关同时管完成标记：关掉时收到的 Get 与完成的 DONE 都不打。
   const typing = options.typing ?? options.config.typingIndicator;
@@ -185,6 +196,7 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
     text?: string;
     title?: string;
     images?: readonly OutboundImage[];
+    files?: readonly OutboundFile[];
   }): Promise<OwnerSendResult> => {
     const owner = options.owners.peek();
     if (owner === null || owner.chatId === '') {
@@ -196,6 +208,7 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
       text: input.text ?? '',
       ...(input.title === undefined ? {} : { title: input.title }),
       ...(input.images === undefined ? {} : { images: input.images }),
+      ...(input.files === undefined ? {} : { files: input.files }),
     });
     return {
       ok: receipt.errorCode === undefined,
@@ -224,6 +237,7 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
     app,
     api,
     docs,
+    appInfo,
     bridge,
     pipeline,
     standalone,
@@ -231,6 +245,7 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
     notify,
     sendOwnerMessage: (input) => sendOwner(input),
     sendOwnerImage: (input) => sendOwner({ images: [{ bytes: input.bytes, fileName: input.fileName }] }),
+    sendOwnerFile: (input) => sendOwner({ files: [{ bytes: input.bytes, fileName: input.fileName }] }),
     sendCard,
     patchCard: async (messageId, card) => {
       await api.patchCard({ messageId, card });

@@ -30,6 +30,7 @@ import { LarkRuntime } from './runtime.ts';
 import type { RuntimeStatus } from './runtime.ts';
 import { createLarkStack } from './stack.ts';
 import type { LarkStack } from './stack.ts';
+import { PermissionRegistry } from './permissions.ts';
 import { CredentialStore } from './state/credentials.ts';
 import { DirectBindingStore, OwnerStore } from './state/direct.ts';
 import { DocumentStore } from './state/docs.ts';
@@ -77,6 +78,8 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
 
   /** 当前连接的整套对象；凭据变化时整套重建。 */
   let stack: LarkStack | null = null;
+  /** 应用权限缓存：面板展示与工具注册共用。 */
+  const permissions = new PermissionRegistry();
   let service: MySuperagentService | undefined;
   let coreHandle: BridgeHandle | undefined;
   let controller: StandaloneController | null = null;
@@ -131,6 +134,13 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
     runtime.setSink(undefined);
     stack?.dispose();
     stack = null;
+    permissions.reset();
+  };
+
+  /** 读一次当前应用的权限；失败由注册表记成可读原因，不把连接带崩。 */
+  const refreshPermissions = async (): Promise<void> => {
+    if (stack === null) return;
+    await permissions.refresh(stack.appInfo, stack.app.appId);
   };
 
   const sync = (app: LarkCredentials | null): void => {
@@ -198,7 +208,10 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
     runtime.setSink(stack.sink);
     applyRouting();
     // 连接关着的时候不查：测试与纯离线环境不该因为一次自检去联网。
-    if (settings.current.enabled) void learnBotIdentity(app);
+    if (settings.current.enabled) {
+      void learnBotIdentity(app);
+      void refreshPermissions();
+    }
   };
 
   /** 查一次机器人身份：@ 提及要靠它区分「@机器人」与「@别人」；失败只降级不报错。 */
@@ -388,6 +401,8 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
     registration,
     workspaces,
     reminders,
+    permissions,
+    refreshPermissions,
     logger,
     onProbe: (check, app) => {
       if (check.ok && check.botOpenId !== undefined && check.botOpenId !== '' && stack?.app.appId === app.appId) {
@@ -419,15 +434,32 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
   injectOptional(ctx, 'tools', (scope) => {
     const registry = scope.tools as ToolRegistryLike | undefined;
     if (registry === undefined || typeof registry.register !== 'function') return;
-    const dispose = registerAgentTools({
-      registry,
-      config: normalized,
-      getStack: () => stack,
-      owners,
-      docs: documents,
-      logger,
-    });
-    scope.effect?.(() => dispose, 'dsh-im-lark: 模型工具');
+    let dispose: (() => void) | null = null;
+    let lastKey = '';
+    const syncTools = (): void => {
+      const names = permissions.current.tools;
+      const key = names.join(',');
+      if (key === lastKey) return;
+      dispose?.();
+      dispose = null;
+      lastKey = key;
+      dispose = registerAgentTools({
+        registry,
+        config: normalized,
+        getStack: () => stack,
+        owners,
+        docs: documents,
+        logger,
+        tools: names,
+      });
+    };
+    const unsubscribe = permissions.subscribe(syncTools);
+    syncTools();
+    scope.effect?.(() => () => {
+      unsubscribe();
+      dispose?.();
+      dispose = null;
+    }, 'dsh-im-lark: 模型工具');
   });
 
   try {

@@ -1,0 +1,179 @@
+/**
+ * 机器人权限：读取应用已开通的 scope，并据此决定注册哪些模型工具。
+ *
+ * 权限来源是 `application/v6/applications/me` 的 `data.app.scopes`。应用需要有
+ * `application:application:self_manage`（或 `admin:app.info:readonly`）才能读；
+ * 读不到时**退回全量工具**，让已有的消息/文档能力不会因为一次权限查询失败而消失，
+ * 面板同时把失败原因显示出来。
+ *
+ * 权限读取成功但列表为空时按「没有权限」处理，不退回全量：那说明应用确实没有
+ * 开通任何 scope，继续注册工具只会让模型反复撞 403。
+ */
+
+import type { LarkAppScope, LarkAppInfoApi } from './lark/app-info.ts';
+import { LarkFailure } from './lark/errors.ts';
+
+export const AGENT_TOOL_NAMES = [
+  'lark_send_message',
+  'lark_send_image',
+  'lark_send_file',
+  'lark_doc_read',
+  'lark_doc_create',
+  'lark_doc_append',
+  'lark_doc_update',
+  'lark_doc_delete',
+] as const;
+
+export type AgentToolName = (typeof AGENT_TOOL_NAMES)[number];
+
+/** 面板只展示这两类权限；工具判定仍看应用返回的完整 scope 列表。 */
+export type PermissionCategory = 'chat' | 'doc';
+
+export interface PermissionScope extends LarkAppScope {
+  category: PermissionCategory;
+}
+
+const DOC_SCOPE_PREFIXES = ['docx:', 'docs:', 'drive:', 'wiki:', 'space:'] as const;
+
+/** scope → 面板分类；不属于聊天/文档的返回 null。 */
+export function permissionCategoryOf(scope: string): PermissionCategory | null {
+  if (scope.startsWith('im:')) return 'chat';
+  if (DOC_SCOPE_PREFIXES.some((prefix) => scope.startsWith(prefix))) return 'doc';
+  return null;
+}
+
+/** 过滤出聊天与云文档相关 scope，并按分类、scope 名稳定排序。 */
+export function relevantPermissionScopes(scopes: readonly LarkAppScope[]): PermissionScope[] {
+  return scopes
+    .flatMap((item) => {
+      const category = permissionCategoryOf(item.scope);
+      return category === null ? [] : [{ ...item, category }];
+    })
+    .sort((left, right) => {
+      if (left.category !== right.category) return left.category === 'chat' ? -1 : 1;
+      return left.scope.localeCompare(right.scope);
+    });
+}
+
+/**
+ * 每个工具需要的 scope。外层数组是「与」，内层数组是「或」：
+ * `[['a', 'b'], ['c']]` 表示 a/b 任一 + c。
+ */
+const TOOL_SCOPES: Readonly<Record<AgentToolName, readonly (readonly string[])[]>> = Object.freeze({
+  lark_send_message: [['im:message:send_as_bot']],
+  lark_send_image: [['im:message:send_as_bot'], ['im:resource']],
+  lark_send_file: [['im:message:send_as_bot'], ['im:resource']],
+  lark_doc_read: [['docx:document:readonly', 'docx:document']],
+  lark_doc_create: [['docx:document', 'docx:document:create'], ['docx:document.block:convert']],
+  lark_doc_append: [['docx:document:write_only', 'docx:document'], ['docx:document.block:convert']],
+  lark_doc_update: [['docx:document:write_only', 'docx:document']],
+  lark_doc_delete: [['drive:drive', 'space:document:delete']],
+});
+
+/** 当前 scope 集合能支撑的工具；保持固定顺序，面板与注册表都稳定。 */
+export function allowedTools(scopes: Iterable<string>): AgentToolName[] {
+  const granted = new Set(scopes);
+  return AGENT_TOOL_NAMES.filter((tool) =>
+    TOOL_SCOPES[tool].every((group) => group.some((scope) => granted.has(scope))),
+  );
+}
+
+export interface PermissionState {
+  /** 只含聊天与云文档相关 scope；面板直接展示这一份。 */
+  scopes: PermissionScope[];
+  /** 当前应注册的工具；读取失败时是全量兜底。 */
+  tools: AgentToolName[];
+  /** 成功读取的时间；null 表示还没读到。 */
+  checkedAt: number | null;
+  /** 读取失败的可读原因；成功后清空。 */
+  error?: string;
+}
+
+export const INITIAL_PERMISSION_STATE: PermissionState = Object.freeze({
+  scopes: [],
+  tools: [...AGENT_TOOL_NAMES],
+  checkedAt: null,
+});
+
+/** 平台错误 → 面板文案；不把 App ID / Secret / 堆栈带出去。 */
+export function describePermissionError(error: unknown): string {
+  if (error instanceof LarkFailure) {
+    if (error.code !== undefined && [210503, 210504, 210505, 210506, 210508].includes(error.code)) {
+      return '应用没有读取自身信息的权限：需要 application:application:self_manage，并在开发者后台发布版本';
+    }
+    if (error.code !== undefined && [99991672, 99991679].includes(error.code)) {
+      return '应用缺少 application:application:self_manage，或版本尚未发布';
+    }
+    if (error.kind === 'network') return '网络错误，稍后重试';
+    if (error.kind === 'rate-limited') return '接口触发频控，稍后重试';
+    return error.message === '' ? '读取权限失败' : error.message;
+  }
+  return error instanceof Error && error.message !== '' ? error.message : '读取权限失败';
+}
+
+/**
+ * 权限缓存：绑定应用后刷新一次，面板读快照，工具注册订阅变化。
+ *
+ * 刷新带代次：换应用或连续刷新时，旧请求的结果不会覆盖新状态。
+ */
+export class PermissionRegistry {
+  #state: PermissionState = INITIAL_PERMISSION_STATE;
+  #listeners = new Set<(state: PermissionState) => void>();
+  #appId: string | null = null;
+  #generation = 0;
+
+  get current(): PermissionState {
+    return this.#state;
+  }
+
+  subscribe(listener: (state: PermissionState) => void): () => void {
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  }
+
+  /** 解绑或换应用：回到「未读取」并重新用全量工具兜底。 */
+  reset(appId: string | null = null): void {
+    this.#appId = appId;
+    this.#generation += 1;
+    this.#set(INITIAL_PERMISSION_STATE);
+  }
+
+  async refresh(api: LarkAppInfoApi, appId: string): Promise<PermissionState> {
+    if (this.#appId !== appId) {
+      this.#appId = appId;
+      this.#generation += 1;
+      this.#set(INITIAL_PERMISSION_STATE);
+    }
+    const generation = ++this.#generation;
+    try {
+      const result = await api.getScopes();
+      if (generation !== this.#generation) return this.#state;
+      // 工具判定用完整 scope 列表；面板只保留本期相关的两类。
+      const scopes = relevantPermissionScopes(result.scopes);
+      const next: PermissionState = {
+        scopes,
+        tools: allowedTools(result.scopes.map((item) => item.scope)),
+        checkedAt: Date.now(),
+      };
+      this.#set(next);
+      return next;
+    } catch (error) {
+      if (generation !== this.#generation) return this.#state;
+      const next: PermissionState = {
+        scopes: [],
+        tools: [...AGENT_TOOL_NAMES],
+        checkedAt: null,
+        error: describePermissionError(error),
+      };
+      this.#set(next);
+      return next;
+    }
+  }
+
+  #set(next: PermissionState): void {
+    this.#state = next;
+    for (const listener of this.#listeners) listener(next);
+  }
+}

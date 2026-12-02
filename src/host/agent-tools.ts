@@ -11,7 +11,7 @@
 import { readFile } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
 
-import { MAX_UPLOAD_IMAGE_BYTES } from '../shared/limits.ts';
+import { MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_IMAGE_BYTES } from '../shared/limits.ts';
 import {
   appendDocument,
   createDocument,
@@ -24,6 +24,7 @@ import {
 } from './docs.ts';
 import type { DocCreateResult, DocReadResult } from './docs.ts';
 import type { NormalizedConfig } from './config.ts';
+import type { AgentToolName } from './permissions.ts';
 import type { LarkStack } from './stack.ts';
 import type { DocumentStore } from './state/docs.ts';
 import type { PluginLogger } from './host-context.ts';
@@ -50,21 +51,26 @@ export interface AgentToolDeps {
   owners: { peek(): { openId: string; chatId: string } | null };
   docs: DocumentStore;
   logger?: PluginLogger;
+  /** 权限允许注册的工具；省略时注册全部（未读取权限的兜底）。 */
+  tools?: readonly AgentToolName[];
 }
 
 /** 注册全部工具；返回的 disposer 逐个注销，面板切换设置时也安全。 */
 export function registerAgentTools(deps: AgentToolDeps): () => void {
   if (!deps.config.agentTools) return () => {};
 
-  const tools: AgentToolDefinition[] = [
+  const all: AgentToolDefinition[] = [
     sendMessageTool(deps),
     sendImageTool(deps),
+    sendFileTool(deps),
     docReadTool(deps),
     docCreateTool(deps),
     docAppendTool(deps),
     docUpdateTool(deps),
     docDeleteTool(deps),
   ];
+  const allowed = deps.tools === undefined ? null : new Set<string>(deps.tools);
+  const tools = allowed === null ? all : all.filter((tool) => allowed.has(tool.name));
   const disposers = tools.map((tool) => deps.registry.register(tool));
   return () => {
     for (const dispose of disposers.reverse()) dispose();
@@ -74,7 +80,7 @@ export function registerAgentTools(deps: AgentToolDeps): () => void {
 function sendMessageTool(deps: AgentToolDeps): AgentToolDefinition {
   return {
     name: 'lark_send_message',
-    description: '把一段 Markdown 发到主人的飞书私聊。适合通知、汇报和把整理好的结果发到飞书；不能发给别人。',
+    description: '把一段 Markdown 渲染成飞书卡片发到主人私聊，支持标题、列表、代码块、引用和表格。适合通知、汇报和把整理好的结果发到飞书；不能发给别人。',
     parameters: {
       type: 'object',
       properties: {
@@ -145,6 +151,45 @@ function sendImageTool(deps: AgentToolDeps): AgentToolDefinition {
       const result = await stack.sendOwnerImage({ bytes, fileName: basename(path) });
       if (!result.ok) throw new Error(result.error ?? '发送失败');
       return { ok: true, fileName: basename(path), messageIds: result.messageIds, messagesSent: result.messagesSent };
+    },
+  };
+}
+
+function sendFileTool(deps: AgentToolDeps): AgentToolDefinition {
+  return {
+    name: 'lark_send_file',
+    description: '把本机一个文件发到主人的飞书私聊。文件不超过 30 MB；文件名按路径最后一段显示，类型按扩展名推断。',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '本机文件绝对路径' },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    output: {
+      schema: objectSchema({
+        ok: { type: 'boolean' },
+        fileName: { type: 'string' },
+        messagesSent: { type: 'number' },
+      }, ['ok']),
+      render: (_args, value) => {
+        const result = value as { fileName?: string };
+        return [{ type: 'text', text: `文件已发送到飞书：${result.fileName ?? ''}` }];
+      },
+    },
+    async execute(args, exec) {
+      const path = requireString(args, 'path');
+      const bytes = await readFile(path, { signal: exec.signal });
+      if (bytes.byteLength === 0) throw new Error('不能发送空文件');
+      if (bytes.byteLength > MAX_UPLOAD_FILE_BYTES) {
+        throw new Error(`文件超过 ${Math.round(MAX_UPLOAD_FILE_BYTES / 1024 / 1024)} MB`);
+      }
+      const fileName = basename(path);
+      const stack = stackOf(deps);
+      const result = await stack.sendOwnerFile({ bytes, fileName });
+      if (!result.ok) throw new Error(result.error ?? '发送失败');
+      return { ok: true, fileName, messageIds: result.messageIds, messagesSent: result.messagesSent };
     },
   };
 }

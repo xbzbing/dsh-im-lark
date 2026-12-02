@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import {
+  AGENT_TOOL_NAMES,
+  PermissionRegistry,
+  allowedTools,
+  describePermissionError,
+  relevantPermissionScopes,
+} from '../../src/host/permissions.ts';
+import type { LarkAppScope } from '../../src/host/lark/app-info.ts';
+import { LarkFailure } from '../../src/host/lark/errors.ts';
+
+const ALL_SCOPES = [
+  'im:message:send_as_bot',
+  'im:resource',
+  'docx:document:readonly',
+  'docx:document',
+  'docx:document:write_only',
+  'docx:document.block:convert',
+  'drive:drive',
+];
+
+function scope(name: string): LarkAppScope {
+  return { scope: name, description: `${name} 描述`, level: 1 };
+}
+
+test('权限：全量 scope 启用全部工具；缺关键 scope 时只去掉对应工具', () => {
+  assert.deepEqual(allowedTools(ALL_SCOPES), [...AGENT_TOOL_NAMES]);
+
+  assert.deepEqual(
+    allowedTools(ALL_SCOPES.filter((item) => item !== 'drive:drive')),
+    ['lark_send_message', 'lark_send_image', 'lark_send_file', 'lark_doc_read', 'lark_doc_create', 'lark_doc_append', 'lark_doc_update'],
+  );
+  assert.deepEqual(
+    allowedTools(ALL_SCOPES.filter((item) => item !== 'docx:document.block:convert')),
+    ['lark_send_message', 'lark_send_image', 'lark_send_file', 'lark_doc_read', 'lark_doc_update', 'lark_doc_delete'],
+  );
+  assert.deepEqual(allowedTools([]), []);
+});
+
+test('权限：docx:document 同时覆盖读、建、追加、改；创建也可用 create scope', () => {
+  const base = ['im:message:send_as_bot', 'im:resource', 'docx:document.block:convert', 'drive:drive'];
+  assert.deepEqual(allowedTools([...base, 'docx:document']), [...AGENT_TOOL_NAMES]);
+  assert.deepEqual(allowedTools([...base, 'docx:document:create', 'docx:document:write_only', 'docx:document:readonly']), [...AGENT_TOOL_NAMES]);
+});
+
+test('权限：面板只保留聊天与云文档 scope，并带分类', () => {
+  const filtered = relevantPermissionScopes([
+    scope('application:application:self_manage'),
+    scope('contact:user.base:readonly'),
+    scope('drive:drive'),
+    scope('im:resource'),
+    scope('docx:document'),
+    scope('im:message:send_as_bot'),
+  ]);
+
+  assert.deepEqual(filtered.map((item) => [item.scope, item.category]), [
+    ['im:message:send_as_bot', 'chat'],
+    ['im:resource', 'chat'],
+    ['docx:document', 'doc'],
+    ['drive:drive', 'doc'],
+  ]);
+});
+
+test('权限：错误码翻成可操作文案', () => {
+  assert.match(describePermissionError(new LarkFailure({ kind: 'other', code: 210508 })), /application:application:self_manage/);
+  assert.match(describePermissionError(new LarkFailure({ kind: 'network' })), /网络错误/);
+  assert.match(describePermissionError(new LarkFailure({ kind: 'other', message: '平台拒绝' })), /平台拒绝/);
+});
+
+test('权限缓存：成功时按 scope 过滤工具并通知订阅者', async () => {
+  const registry = new PermissionRegistry();
+  const states: string[][] = [];
+  const unsubscribe = registry.subscribe((state) => states.push(state.tools));
+
+  const result = await registry.refresh({
+    async getScopes() {
+      return {
+        scopes: [
+          scope('im:message:send_as_bot'),
+          scope('im:resource'),
+          scope('docx:document:readonly'),
+        ],
+      };
+    },
+  }, 'cli_test');
+
+  assert.deepEqual(result.tools, ['lark_send_message', 'lark_send_image', 'lark_send_file', 'lark_doc_read']);
+  assert.equal(result.checkedAt !== null, true);
+  assert.deepEqual(result.scopes.map((item) => item.scope), ['im:message:send_as_bot', 'im:resource', 'docx:document:readonly']);
+  assert.deepEqual(states.at(-1), result.tools);
+  unsubscribe();
+});
+
+test('权限缓存：读取失败退回全量并带原因；reset 回到未读取', async () => {
+  const registry = new PermissionRegistry();
+  const result = await registry.refresh({
+    async getScopes(): Promise<never> {
+      throw new LarkFailure({ kind: 'other', code: 210508 });
+    },
+  }, 'cli_test');
+
+  assert.deepEqual(result.tools, [...AGENT_TOOL_NAMES]);
+  assert.equal(result.checkedAt, null);
+  assert.match(result.error ?? '', /self_manage/);
+
+  registry.reset();
+  assert.deepEqual(registry.current.tools, [...AGENT_TOOL_NAMES]);
+  assert.equal(registry.current.error, undefined);
+});
+
+test('权限缓存：旧应用的晚到结果不覆盖新应用', async () => {
+  const registry = new PermissionRegistry();
+  let resolveOld: ((value: { scopes: LarkAppScope[] }) => void) | undefined;
+  const oldCall = registry.refresh({
+    async getScopes() {
+      return await new Promise<{ scopes: LarkAppScope[] }>((resolve) => {
+        resolveOld = resolve;
+      });
+    },
+  }, 'cli_old');
+  const newResult = await registry.refresh({
+    async getScopes() {
+      return { scopes: [scope('im:message:send_as_bot')] };
+    },
+  }, 'cli_new');
+
+  resolveOld?.({ scopes: [scope('drive:drive')] });
+  await oldCall;
+
+  assert.deepEqual(registry.current.tools, newResult.tools);
+  assert.deepEqual(registry.current.tools, ['lark_send_message']);
+});

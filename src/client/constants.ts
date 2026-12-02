@@ -41,4 +41,5 @@ export const ENDPOINTS = Object.freeze({
   registerStart: 'register.start',
   registerPoll: 'register.poll',
   registerCancel: 'register.cancel',
+  permissionsRefresh: 'permissions.refresh',
 } as const);

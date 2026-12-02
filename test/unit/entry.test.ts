@@ -194,6 +194,7 @@ test('入口：有 tools 服务时注册模型工具，停机时逐个注销', a
     assert.deepEqual(names, [
       'lark_send_message',
       'lark_send_image',
+      'lark_send_file',
       'lark_doc_read',
       'lark_doc_create',
       'lark_doc_append',
@@ -202,6 +203,6 @@ test('入口：有 tools 服务时注册模型工具，停机时逐个注销', a
     ]);
 
     for (const cleanup of cleanups) cleanup();
-    assert.equal(disposed, 7);
+    assert.equal(disposed, 8);
   });
 });

@@ -153,7 +153,7 @@ test('栈：关掉「处理状态表情」时 Get 与 DONE 都不打', async () 
   });
 });
 
-test('栈：主动发消息与图片都给主人；没有主人时返回可读原因', async () => {
+test('栈：主动发消息、图片与文件都给主人；没有主人时返回可读原因', async () => {
   await withTempDir(async (dir) => {
     const reactions: Array<{ messageId: string; emojiType: string }> = [];
     const config = normalizePluginConfig({});
@@ -183,6 +183,10 @@ test('栈：主动发消息与图片都给主人；没有主人时返回可读�
       const image = await stack.sendOwnerImage({ bytes: new Uint8Array([1, 2]), fileName: 'a.png' });
       assert.equal(image.ok, true);
       assert.equal(image.messagesSent, 1);
+
+      const file = await stack.sendOwnerFile({ bytes: new Uint8Array([1, 2]), fileName: 'a.pdf' });
+      assert.equal(file.ok, true);
+      assert.equal(file.messagesSent, 1);
     } finally {
       stack.dispose();
     }

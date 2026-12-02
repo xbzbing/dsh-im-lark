@@ -35,6 +35,7 @@ function fakeStack(docs: LarkDocsApi, overrides: Partial<LarkStack> = {}): LarkS
     notify: async () => true,
     sendOwnerMessage: async () => ({ ok: true, messageIds: ['om_1'], messagesSent: 1 }),
     sendOwnerImage: async () => ({ ok: true, messageIds: ['om_2'], messagesSent: 1 }),
+    sendOwnerFile: async () => ({ ok: true, messageIds: ['om_3'], messagesSent: 1 }),
     sendCard: async () => null,
     patchCard: async () => {},
     dispose: () => {},
@@ -51,6 +52,7 @@ function deps(input: {
   stack: LarkStack;
   docs: DocumentStore;
   config?: ReturnType<typeof normalizePluginConfig>;
+  tools?: Parameters<typeof registerAgentTools>[0]['tools'];
 }) {
   return {
     registry: input.registry,
@@ -58,10 +60,11 @@ function deps(input: {
     getStack: () => input.stack,
     owners: { peek: () => ({ openId: 'ou_owner', chatId: 'oc_1' }) },
     docs: input.docs,
+    ...(input.tools === undefined ? {} : { tools: input.tools }),
   };
 }
 
-test('工具：默认注册 7 个；agentTools=false 时不注册', async () => {
+test('工具：默认注册 8 个；agentTools=false 时不注册', async () => {
   await withTempDir(async (dir) => {
     const registry = captureRegistry();
     const docs = new DocumentStore({ dataDir: dir.path });
@@ -73,6 +76,7 @@ test('工具：默认注册 7 个；agentTools=false 时不注册', async () => 
     assert.deepEqual(registry.tools.map((tool) => tool.name), [
       'lark_send_message',
       'lark_send_image',
+      'lark_send_file',
       'lark_doc_read',
       'lark_doc_create',
       'lark_doc_append',
@@ -89,6 +93,30 @@ test('工具：默认注册 7 个；agentTools=false 时不注册', async () => 
       config: normalizePluginConfig({ agentTools: false }),
     }));
     assert.deepEqual(offRegistry.tools, []);
+  });
+});
+
+test('工具：按权限只注册允许的子集，顺序保持稳定', async () => {
+  await withTempDir(async (dir) => {
+    const registry = captureRegistry();
+    const docs = new DocumentStore({ dataDir: dir.path });
+    const dispose = registerAgentTools(deps({
+      registry,
+      stack: fakeStack(docsApi()),
+      docs,
+      tools: ['lark_doc_read', 'lark_send_message'],
+    }));
+    assert.deepEqual(registry.tools.map((tool) => tool.name), ['lark_send_message', 'lark_doc_read']);
+    dispose();
+
+    const empty = captureRegistry();
+    registerAgentTools(deps({
+      registry: empty,
+      stack: fakeStack(docsApi()),
+      docs,
+      tools: [],
+    }));
+    assert.deepEqual(empty.tools, []);
   });
 });
 
@@ -139,6 +167,38 @@ test('发图片：读本机文件并交给栈；扩展名不对时拒绝', async
     await assert.rejects(
       tool.execute({ path: join(dir.path, 'a.txt') }, { signal: new AbortController().signal }),
       /只支持 png/,
+    );
+  });
+});
+
+test('发文件：读本机文件并交给栈；空文件拒绝', async () => {
+  await withTempDir(async (dir) => {
+    const path = join(dir.path, '报告.pdf');
+    await writeFile(path, new Uint8Array([1, 2, 3]));
+
+    const registry = captureRegistry();
+    const docs = new DocumentStore({ dataDir: dir.path });
+    let sentName = '';
+    registerAgentTools(deps({
+      registry,
+      stack: fakeStack(docsApi(), {
+        async sendOwnerFile(input) {
+          sentName = input.fileName;
+          return { ok: true, messageIds: ['om_3'], messagesSent: 1 };
+        },
+      }),
+      docs,
+    }));
+    const tool = registry.tools.find((item) => item.name === 'lark_send_file')!;
+    const result = await tool.execute({ path }, { signal: new AbortController().signal }) as { fileName: string };
+    assert.equal(sentName, '报告.pdf');
+    assert.equal(result.fileName, '报告.pdf');
+
+    const empty = join(dir.path, 'empty.txt');
+    await writeFile(empty, new Uint8Array());
+    await assert.rejects(
+      tool.execute({ path: empty }, { signal: new AbortController().signal }),
+      /不能发送空文件/,
     );
   });
 });
