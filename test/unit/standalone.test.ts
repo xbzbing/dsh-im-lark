@@ -38,6 +38,7 @@ async function harness(
     controller?: Partial<StandaloneController> | null;
     listRows?: Array<Record<string, unknown>>;
     workspaceId?: () => string;
+    models?: () => { listProviders(): readonly { id?: string; name?: string }[]; listModels(provider: string): Promise<readonly { id?: string; name?: string }[]> } | null;
     markDone?: (platformMessageId: string) => void;
     /** 出站是否报错（模拟平台发送失败）。 */
     deliverError?: string;
@@ -106,6 +107,7 @@ async function harness(
     settings: () => settingsOf(options.settings),
     controller: () => controller,
     workspaceId: options.workspaceId,
+    ...(options.models === undefined ? {} : { models: options.models }),
     ownerLabel: () => 'abcdef',
     now: () => 1_000,
     ...(options.markDone === undefined ? {} : { markDone: options.markDone }),
@@ -1239,5 +1241,104 @@ test('独立模式：无关会话的标题事件在入队前被丢弃', async ()
     chat.handleEvent('s_1', { type: 'session/title', data: { title: '前台新名' } });
     await chat.drain();
     assert.deepEqual(bindings.titles, ['s_1']);
+  });
+});
+
+test('模型：新会话没有 model/selection，状态行从回答的 source 里取模型', async () => {
+  await withTempDir(async (dir) => {
+    const h = await harness(dir.path, { settings: { replyStatus: true } });
+    const message = inbound();
+    await h.chat.handleInbound(message, draftOf(message, '你好'));
+    h.chat.handleEvent('s_1', { type: 'turn/start' });
+    h.chat.handleEvent('s_1', {
+      type: 'assistant/message',
+      data: { message: { role: 'assistant', content: [{ type: 'text', text: '在。' }], source: { kind: 'model', provider: 'baidu-oneapi', model: 'DeepSeek-V4.1-Flash' } } },
+    });
+    h.chat.handleEvent('s_1', { type: 'turn/end' });
+    await h.chat.drain();
+
+    const last = h.deliveries.at(-1)!.text;
+    assert.match(last, /在。/);
+    assert.match(last, /模型 DeepSeek-V4\.1-Flash · 耗时 0 秒/u);
+  });
+});
+
+test('模型：/models 编号列出目录并标出当前模型', async () => {
+  await withTempDir(async (dir) => {
+    const h = await harness(dir.path, {
+      models: () => ({
+        listProviders: () => [{ id: 'p1', name: '一号' }, { id: 'p2', name: '二号' }],
+        async listModels(provider) {
+          return provider === 'p1' ? [{ id: 'm-a', name: 'A 模型' }, { id: 'm-b' }] : [{ id: 'm-c', name: 'C 模型' }];
+        },
+      }),
+    });
+    const message = inbound();
+    await h.chat.handleInbound(message, draftOf(message, '你好'));
+    h.chat.handleEvent('s_1', { type: 'assistant/message', data: { message: { role: 'assistant', content: [], source: { kind: 'model', provider: 'p2', model: 'm-c' } } } });
+
+    const listing = inbound();
+    await h.chat.handleInbound(listing, draftOf(listing, '/models'));
+
+    const text = h.deliveries.at(-1)!.text;
+    assert.match(text, /^可用模型/u);
+    assert.match(text, /1\. p1\/m-a（A 模型）/u);
+    assert.match(text, /2\. p1\/m-b$/mu);
+    assert.match(text, /3\. p2\/m-c（C 模型） ✓/u);
+  });
+});
+
+test('模型：/model <序号> 切换并回写当前模型，/trace 随之更新', async () => {
+  await withTempDir(async (dir) => {
+    const selected: Array<{ sessionId: string; provider: string; model: string }> = [];
+    const h = await harness(dir.path, {
+      models: () => ({
+        listProviders: () => [{ id: 'p1' }],
+        async listModels() {
+          return [{ id: 'm-a' }, { id: 'm-b' }];
+        },
+      }),
+      controller: {
+        async selectModel(request) {
+          selected.push({ sessionId: request.sessionId, provider: request.provider, model: request.model });
+          return { selected: { provider: request.provider, model: request.model } };
+        },
+      },
+    });
+    const message = inbound();
+    await h.chat.handleInbound(message, draftOf(message, '你好'));
+
+    const listMessage = inbound();
+    await h.chat.handleInbound(listMessage, draftOf(listMessage, '/models'));
+    const switchMessage = inbound();
+    await h.chat.handleInbound(switchMessage, draftOf(switchMessage, '/model 2'));
+
+    assert.deepEqual(selected, [{ sessionId: 's_1', provider: 'p1', model: 'm-b' }]);
+    assert.match(h.deliveries.at(-1)!.text, /已切换到 p1\/m-b/u);
+
+    const currentMessage = inbound();
+    await h.chat.handleInbound(currentMessage, draftOf(currentMessage, '/model'));
+    assert.match(h.deliveries.at(-1)!.text, /当前模型：p1\/m-b/u);
+  });
+});
+
+test('模型：/model 没有会话、序号过期、宿主没目录时分别给出可读提示', async () => {
+  await withTempDir(async (dir) => {
+    const h = await harness(dir.path, {
+      controller: { async selectModel(request) { return { selected: { provider: request.provider, model: request.model } }; } },
+    });
+    const models = inbound();
+    await h.chat.handleInbound(models, draftOf(models, '/models'));
+    assert.match(h.deliveries.at(-1)!.text, /没有模型服务/u);
+
+    const model = inbound();
+    await h.chat.handleInbound(model, draftOf(model, '/model 1'));
+    assert.match(h.deliveries.at(-1)!.text, /还没有会话/u);
+
+    const message = inbound();
+    await h.chat.handleInbound(message, draftOf(message, '你好'));
+    const stale = inbound();
+    await h.chat.handleInbound(stale, draftOf(stale, '/model 1'));
+    assert.match(h.deliveries.at(-1)!.text, /序号快照已过期/u);
   });
 });

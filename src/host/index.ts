@@ -29,6 +29,8 @@ import type { BridgeHandle, BridgeHealth, MySuperagentService } from './protocol
 import { LarkRuntime } from './runtime.ts';
 import type { RuntimeStatus } from './runtime.ts';
 import { createLarkStack } from './stack.ts';
+import { syncSlashPanel } from './slash-panel.ts';
+import type { ModelCatalog } from './standalone-models.ts';
 import type { LarkStack } from './stack.ts';
 import { PermissionRefresher, PermissionRegistry, shouldRefreshPermissions } from './permissions.ts';
 import { CredentialStore } from './state/credentials.ts';
@@ -88,6 +90,8 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
   let service: MySuperagentService | undefined;
   let coreHandle: BridgeHandle | undefined;
   let controller: StandaloneController | null = null;
+  /** 宿主模型目录：`/models` 与 `/model` 用；宿主没有 `llm` 服务时为 null。 */
+  let llmCatalog: ModelCatalog | null = null;
   /** 机器人自己的 open_id：@ 提及要靠它区分「@机器人」与「@别人」。 */
   let botOpenId: string | undefined;
   /** 这个 open_id 属于哪个 App：换应用/晚到的自检不能覆盖。 */
@@ -198,6 +202,7 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
       listing,
       controller: () => controller,
       workspaceId: () => workspaces.defaultId,
+      models: () => llmCatalog,
       // 提醒的作答先于普通消息：主人回「批准」「2」时不该把它当聊天送进会话。
       // 带媒体的草稿不当作答（那是发给模型的内容）。
       claim: (draft) => {
@@ -217,6 +222,8 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
     if (settings.current.enabled) {
       void learnBotIdentity(app);
       void refreshPermissions();
+      // 输入框 `/` 面板是应用级状态：对齐成插件自己的命令并按频率排序，失败只记日志。
+      void syncSlashPanel({ app, logger });
     }
   };
 
@@ -358,6 +365,14 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
     scope.effect?.(() => () => {
       controller = null;
     }, 'dsh-im-lark: 解挂会话控制器');
+  });
+
+  // 模型目录：独立模式的 `/models`、`/model` 读它；没有就明确报不可用。
+  injectOptional(ctx, 'llm', (scope) => {
+    llmCatalog = (scope.llm as ModelCatalog | undefined) ?? null;
+    scope.effect?.(() => () => {
+      llmCatalog = null;
+    }, 'dsh-im-lark: 解挂模型目录');
   });
 
   // 独立模式的默认工作区：宿主工作区服务在时自动建一个「飞书会话」目录。

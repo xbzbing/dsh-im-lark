@@ -167,11 +167,17 @@ message management, sheets/bitable, wiki, calendar and similar capabilities are 
 | `/switch <index, 0, front, or session id>` | Switch the current session; `0` and `front` return to the front session |
 | `/status` | Current session and runtime state |
 | `/stop` | Abort the running turn |
+| `/models` | List available models with numbers, marking the current one |
+| `/model [index, provider/model-id]` | Show or switch the current session's model |
 | `/trace` | Model and elapsed time of the last answer |
 | `/send <index, 0, or session id> <text>` | Send to that session; its answer comes back here. `0` is the front session. Images allowed; mid-turn behavior follows the steer setting |
 | `/queue <index, 0, or session id> <text>` | Same as `/send`, but always queues until the target's current turn ends |
 
+Numbers from `/models` are a snapshot of that listing and stay valid for 15 minutes; re-list after it expires or the catalog changes. `/model 2` switches by number, or pass `provider/model-id` directly. The switch applies to the current session only and takes effect from the next model request; send a message first if there is no session yet. The reply footer reads the model from each answer's declared `source`, so it shows the real model even when a fresh session never picked one explicitly.
+
 `/send` behaves like a normal message: while the target session is running a turn, the panel's steer setting decides whether it joins that turn or queues. `/queue` takes the same arguments but always queues until the current turn ends, regardless of the setting. A `/switch` binding and its prefix survive restarts and are cleared by `/new`; after switching to a non-front session, replies are prefixed with `**session name>**`, and returning to the front session (index `0`) drops it. The front session is always index `0` and is omitted from `/sessions`, so returning to it does not produce a self-referential list. Switching is refused while a delivery is still waiting for its answer. If an older `direct.json` has no front-session record, `/switch 0` asks you to start a new session with `/new`.
+
+The `/` command panel in the Feishu input box is aligned automatically once the plugin connects: it keeps only the commands above, ordered by frequency (session actions first, status and help last). Commands left over from the older `dsh-im` bridge that this plugin does not implement are removed, so clicking them cannot send plain text to the model. The panel is app-level server-side state and Feishu clients cache it for a few minutes; without the app slash-command scopes the sync only logs and messaging is unaffected.
 
 ## CLI and slash command
 

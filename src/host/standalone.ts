@@ -15,7 +15,9 @@ import { DoneAlign } from './done-align.ts';
 import { buildContent } from './prompt-content.ts';
 import { markLabel, sessionLabel } from './session-list.ts';
 import { SendWatcher } from './session-watch.ts';
-import { asRecord, textFromAssistantMessage } from './session-text.ts';
+import { asRecord, modelFromAssistantMessage, textFromAssistantMessage } from './session-text.ts';
+import { ModelCommands } from './standalone-models.ts';
+import type { ModelCatalog } from './standalone-models.ts';
 import { handleSendCommand } from './standalone-send.ts';
 import { handleSessionsCommand } from './standalone-sessions.ts';
 import { handleSwitchCommand } from './standalone-switch.ts';
@@ -43,6 +45,8 @@ export interface StandaloneOptions {
   controller: () => StandaloneController | null;
   /** 插件自动创建的默认工作区 id；空串表示用宿主默认位置。 */
   workspaceId?: () => string;
+  /** 宿主 `llm` 服务：`/models`、`/model` 的目录来源；不提供时命令明确报不可用。 */
+  models?: () => ModelCatalog | null;
   logger?: LarkLogger;
   now?: () => number;
   /** 建会话时标题里带的主人标识（App ID 尾号）。 */
@@ -85,6 +89,8 @@ export class StandaloneChat {
   readonly #settings: () => LocalSettings;
   readonly #controller: () => StandaloneController | null;
   readonly #workspaceId: () => string;
+  readonly #models: () => ModelCatalog | null;
+  readonly #modelCommands: ModelCommands;
   readonly #logger: LarkLogger;
   readonly #now: () => number;
   readonly #ownerLabel: () => string;
@@ -104,6 +110,7 @@ export class StandaloneChat {
   #answer = '';
   #startedAt = 0;
   #model = '';
+  #modelProvider = '';
   #lastTrace: TraceRecord | null = null;
   #sequence = 0;
   #creating: Promise<string> | null = null;
@@ -116,11 +123,25 @@ export class StandaloneChat {
     this.#settings = options.settings;
     this.#controller = options.controller;
     this.#workspaceId = options.workspaceId ?? (() => '');
+    this.#models = options.models ?? (() => null);
     this.#logger = options.logger ?? {};
     this.#now = options.now ?? Date.now;
     this.#ownerLabel = options.ownerLabel ?? (() => '');
     this.#submitTimeoutMs = options.submitTimeoutMs ?? SUBMIT_TIMEOUT_MS;
     this.#markDone = options.markDone;
+    this.#modelCommands = new ModelCommands({
+      catalog: () => this.#models(),
+      controller: () => this.#controller(),
+      binding: () => this.#bindings.peek(),
+      current: () => ({ provider: this.#modelProvider, model: this.#model }),
+      onSelected: (provider, model) => {
+        this.#modelProvider = provider;
+        this.#model = model;
+      },
+      reply: (text) => this.#reply(text),
+      logger: this.#logger,
+      now: this.#now,
+    });
     this.#watcher = new SendWatcher({
       deliver: (target, text) => this.#deliverTo(target.chatId, text, target.replyTo),
       ...(options.markDone === undefined ? {} : { onDelivered: options.markDone }),
@@ -212,6 +233,12 @@ export class StandaloneChat {
         const message = asRecord(entry.data)?.message;
         const text = textFromAssistantMessage(message);
         if (text.trim() !== '') this.#answer = text;
+        // 新会话不发 `model/selection`，模型只在每条回答的 source 里；状态行与 /trace 靠它。
+        const used = modelFromAssistantMessage(message);
+        if (used !== null) {
+          this.#model = used.model;
+          if (used.provider !== '') this.#modelProvider = used.provider;
+        }
         return;
       }
       case 'turn/end': {
@@ -344,6 +371,12 @@ export class StandaloneChat {
         await this.#reply(result?.accepted === false ? '这一轮已经结束了。' : '已请求中止当前回合。');
         return false;
       }
+      case 'models':
+        await this.#modelCommands.list();
+        return false;
+      case 'model':
+        await this.#modelCommands.select(command.ref);
+        return false;
       case 'trace':
         await this.#reply(
           this.#lastTrace === null
@@ -405,6 +438,7 @@ export class StandaloneChat {
       `运行中：${this.#running ? '是' : '否'}`,
       `回合提交：${mode === 'queue' ? '排队' : '插话'}（\`/queue\` 固定排队）`,
       `控制器：${this.#controller() === null ? '不可用' : '就绪'}`,
+      `模型：${this.#model === '' ? '未知（还没收到回答）' : `${this.#modelProvider === '' ? '' : `${this.#modelProvider}/`}${this.#model}`}`,
     ].join('\n');
   }
 

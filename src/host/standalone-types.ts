@@ -28,4 +28,11 @@ export interface StandaloneController extends SessionLister {
   ): Promise<{ accepted?: boolean }>;
   cancel?(request: { sessionId: string }): { accepted?: boolean } | Promise<{ accepted?: boolean }>;
   rename?(request: { sessionId: string; title: string }): Promise<unknown>;
+  /** 切换会话模型；宿主没提供时 `/model` 明确说不可用。 */
+  selectModel?(request: {
+    sessionId: string;
+    provider: string;
+    model: string;
+    reasoningEffort?: string;
+  }): Promise<{ selected?: { provider?: string; model?: string } }>;
 }

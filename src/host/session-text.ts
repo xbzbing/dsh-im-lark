@@ -20,3 +20,17 @@ export function textFromAssistantMessage(message: unknown): string {
   }
   return text;
 }
+
+/**
+ * 从 `assistant/message` 的 `source` 里取模型 id。
+ *
+ * 新建会话不会产生 `model/selection` 事件，但每条回答的 source 都带着实际用的
+ * provider/model；状态行与 `/trace` 靠它显示模型，取不到就返回空串。
+ */
+export function modelFromAssistantMessage(message: unknown): { provider: string; model: string } | null {
+  const source = asRecord(asRecord(message)?.source);
+  if (source === null || source.kind !== 'model') return null;
+  const provider = typeof source.provider === 'string' ? source.provider.trim() : '';
+  const model = typeof source.model === 'string' ? source.model.trim() : '';
+  return model === '' ? null : { provider, model };
+}

@@ -16,6 +16,8 @@ export type StandaloneCommand =
   | { kind: 'status' }
   | { kind: 'stop' }
   | { kind: 'trace' }
+  | { kind: 'models' }
+  | { kind: 'model'; ref: string }
   | { kind: 'send'; ref: string; text: string }
   | { kind: 'queue'; ref: string; text: string }
   | { kind: 'unknown'; name: string };
@@ -44,6 +46,10 @@ export function parseCommand(input: string): StandaloneCommand | null {
       return { kind: 'stop' };
     case 'trace':
       return { kind: 'trace' };
+    case 'models':
+      return { kind: 'models' };
+    case 'model':
+      return { kind: 'model', ref: parseModelRef(rest) };
     case 'send':
       return parseDelivery('send', rest);
     case 'queue':
@@ -70,6 +76,11 @@ function parseSessions(rest: string): StandaloneCommand {
   return Number.isInteger(page) && page > 0 ? { kind: 'sessions', page } : { kind: 'sessions' };
 }
 
+function parseModelRef(rest: string): string {
+  const space = rest.search(/\s/);
+  return space < 0 ? rest : rest.slice(0, space);
+}
+
 function parseSwitch(rest: string): StandaloneCommand {
   const space = rest.search(/\s/);
   return { kind: 'switch', ref: space < 0 ? rest : rest.slice(0, space) };
@@ -85,6 +96,8 @@ export const HELP_TEXT = [
   '`/queue <序号、0 或会话 id> <内容>` 与 `/send` 相同，但始终排队到目标当前回合之后',
   '`/status` 当前会话与连接状态',
   '`/stop` 中止正在跑的回合',
+  '`/models` 列出可用模型与序号',
+  '`/model [序号、provider/模型ID]` 查看或切换当前会话的模型',
   '`/trace` 上一条回答的模型与耗时',
   '`/help` 这份说明',
   '',

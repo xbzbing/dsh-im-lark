@@ -30,6 +30,7 @@ import type { LarkCardAction } from './lark/types.ts';
 import type { LarkEventSink } from './runtime.ts';
 import { StandaloneChat } from './standalone.ts';
 import type { StandaloneController } from './standalone.ts';
+import type { ModelCatalog } from './standalone-models.ts';
 import type { DirectBindingStore, OwnerStore } from './state/direct.ts';
 import type { ListingStore } from './state/listing.ts';
 
@@ -56,6 +57,8 @@ export interface LarkStackOptions {
   controller: () => StandaloneController | null;
   /** 独立模式的默认工作区 id（插件自动创建）；空串表示用宿主默认位置。 */
   workspaceId?: () => string;
+  /** 宿主 `llm` 服务：`/models` 与 `/model` 的目录来源。 */
+  models?: () => ModelCatalog | null;
   /**
    * 入站文本先给提醒认领：返回 `settled` / `unsettled` 表示这条消息是问题/授权的作答
    * （前者已结算、后者还在等后续作答），都不再进会话；`undefined` 表示不是作答。
@@ -166,6 +169,7 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
     controller: options.controller,
     logger,
     ...(options.workspaceId === undefined ? {} : { workspaceId: options.workspaceId }),
+    ...(options.models === undefined ? {} : { models: options.models }),
     ...(options.ownerLabel === undefined ? {} : { ownerLabel: options.ownerLabel }),
     ...(options.now === undefined ? {} : { now: options.now }),
     markDone,
