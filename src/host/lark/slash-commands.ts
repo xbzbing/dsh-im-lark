@@ -54,6 +54,8 @@ export interface SlashClientOptions {
   timeoutMs?: number;
   /** 日志里把完整 App ID 换成尾号（AGENTS：只允许尾号六位）。 */
   appIdTail?: string;
+  /** 退避等待；测试注入零等待。 */
+  delay?: (ms: number) => Promise<void>;
 }
 
 /** 一个应用的面板客户端：一次同步内复用同一个访问凭证。 */
@@ -111,6 +113,10 @@ export class SlashCommandsClient {
    * @throws {SlashCommandError} 其它失败。
    */
   async remove(commandId: string): Promise<'deleted' | 'missing'> {
+    // id 来自平台，但它是拼进 URL 路径的；形状不认识就不发请求。
+    if (!/^[A-Za-z0-9_-]+$/.test(commandId)) {
+      throw new SlashCommandError('指令 id 形状不认识，跳过删除');
+    }
     try {
       await this.#call('DELETE', `/${encodeURIComponent(commandId)}`, undefined);
       return 'deleted';
@@ -125,6 +131,20 @@ export class SlashCommandsClient {
   }
 
   async #call(method: 'GET' | 'POST' | 'DELETE', suffix: string, body: object | undefined): Promise<unknown> {
+    try {
+      return await this.#request(method, suffix, body);
+    } catch (error) {
+      // 429/5xx/网络抖动退避后重试一次：删除与创建都幂等，编排层还会复核。
+      const status = error instanceof SlashCommandError ? error.status : undefined;
+      if (status === undefined || status === 429 || status >= 500) {
+        await (this.#options.delay ?? sleep)(1_000);
+        return this.#request(method, suffix, body);
+      }
+      throw error;
+    }
+  }
+
+  async #request(method: 'GET' | 'POST' | 'DELETE', suffix: string, body: object | undefined): Promise<unknown> {
     const token = await this.#accessToken();
     let response: Response;
     try {
@@ -203,6 +223,12 @@ function asRecord(value: unknown): Record<string, any> | null {
 function textOf(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
+
+/** 重试退避；unref 不阻止进程退出。 */
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => {
+  const timer = setTimeout(resolve, ms);
+  timer.unref?.();
+});
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

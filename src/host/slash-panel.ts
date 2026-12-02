@@ -12,9 +12,10 @@
  * 同步是尽力而为的：缺权限、网络失败都只记日志，不影响消息收发。
  */
 
+import { errorDetail } from './host-context.ts';
 import type { LarkLogger } from './lark/connection.ts';
 import type { LarkCredentials } from './lark/types.ts';
-import { redactAppId, SlashCommandError, SlashCommandsClient } from './lark/slash-commands.ts';
+import { redactAppId, SlashCommandsClient } from './lark/slash-commands.ts';
 import type { RemoteSlashCommand, SlashCommandSpec } from './lark/slash-commands.ts';
 
 export type { SlashCommandSpec } from './lark/slash-commands.ts';
@@ -76,6 +77,7 @@ export interface SyncPanelResult {
   error?: string;
 }
 
+/** 等待；定时器 unref，停机时不让一次面板同步拖住进程退出。 */
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => {
   const timer = setTimeout(resolve, ms);
   timer.unref?.();
@@ -100,6 +102,7 @@ export async function syncSlashPanel(options: SyncPanelOptions): Promise<SyncPan
     app: options.app,
     ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
     ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+    ...(options.delay === undefined ? {} : { delay: options.delay }),
     appIdTail,
   });
 
@@ -107,7 +110,7 @@ export async function syncSlashPanel(options: SyncPanelOptions): Promise<SyncPan
   try {
     current = await client.list();
   } catch (error) {
-    const text = redact(errorText(error));
+    const text = redact(errorDetail(error));
     result.error = text;
     // 读不到多半是缺应用指令读权限；每次启动都会发生，用 debug 免得刷屏。
     logger.debug?.('指令面板：读取失败（可能缺少应用指令权限）', text);
@@ -162,7 +165,7 @@ export async function syncSlashPanel(options: SyncPanelOptions): Promise<SyncPan
       const outcome = await client.remove(item.commandId);
       if (outcome === 'deleted') result.deleted += 1;
     } catch (error) {
-      failures.push(`删除 /${item.command}：${redact(errorText(error))}`);
+      failures.push(`删除 /${item.command}：${redact(errorDetail(error))}`);
     }
   }
 
@@ -174,7 +177,7 @@ export async function syncSlashPanel(options: SyncPanelOptions): Promise<SyncPan
       await client.create(spec);
       result.created += 1;
     } catch (error) {
-      const text = redact(errorText(error));
+      const text = redact(errorDetail(error));
       if (await alreadyPresent(client, spec.command)) continue;
       failures.push(`创建 /${spec.command}：${text}`);
     }
@@ -192,7 +195,7 @@ export async function syncSlashPanel(options: SyncPanelOptions): Promise<SyncPan
     const final = await client.list();
     result.ok = matches(final, wanted, legacyName);
   } catch (error) {
-    const text = redact(errorText(error));
+    const text = redact(errorDetail(error));
     result.error = text;
     logger.debug?.('指令面板：复核失败', text);
     return result;
@@ -226,7 +229,3 @@ async function alreadyPresent(client: SlashCommandsClient, command: string): Pro
   }
 }
 
-function errorText(error: unknown): string {
-  if (error instanceof SlashCommandError) return error.message;
-  return error instanceof Error ? error.message : String(error);
-}

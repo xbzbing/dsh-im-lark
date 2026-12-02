@@ -358,3 +358,31 @@ test('指令面板：核心清单里的 /compact 不会被当成旧桥遗留删�
   assert.ok(fake.rows.some((row) => row.command === 'compact'), '/compact 不该被删');
   assert.ok(!fake.rows.some((row) => row.command === 'version'));
 });
+
+test('指令面板：5xx 退避后重试一次，最终成功', async () => {
+  const fake = FakeFeishu.from([...SLASH_COMMANDS].reverse().map((entry) => specOf(entry.command)));
+  const originalFetch = fake.fetch;
+  let first = true;
+  const flaky = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (first && url === ENDPOINT) {
+      first = false;
+      return new Response(JSON.stringify({ message: 'bad gateway' }), { status: 502 });
+    }
+    return originalFetch(input, init);
+  }) as unknown as typeof globalThis.fetch;
+
+  const result = await syncSlashPanel({ app: APP, commands: SLASH_COMMANDS, fetch: flaky, delay: fake.delay });
+  assert.equal(result.ok, true, result.error);
+});
+
+test('指令面板：形状不认识的 command_id 不发删除请求', async () => {
+  const fake = new FakeFeishu();
+  fake.rows.push({ command: 'version', id: '..', description: '', icon: '', seq: 99 });
+  const before = fake.calls.length;
+  const result = await syncSlashPanel({ app: APP, commands: SLASH_COMMANDS, fetch: fake.fetch, delay: fake.delay });
+  // 删除被拒但同步继续（其它条目照建），失败原因留在 error 里。
+  assert.equal(result.ok, false);
+  assert.match(result.error ?? '', /形状不认识/u);
+  assert.ok(fake.calls.slice(before).every((call) => !call.url.endsWith('/..')), '不该把 .. 拼进路径');
+});
