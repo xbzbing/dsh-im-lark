@@ -88,6 +88,10 @@ dsh plugin --profile web add file:/绝对路径/dsh-im-lark
    - `im:resource`（上传/下载图片与文件）
    - 表情回应（可选）：控制台里与 reaction 相关的权限。没有也不影响主流程，
      「正在处理」提示会自动降级为不发
+   - 云文档（可选，模型工具用）：`docx:document:readonly`、`docx:document:write_only`、
+     `docx:document.block:convert`、`wiki:node:read`；要建文档再加 `docx:document`，
+     要删文档再加 `drive:drive`，要把文档分享给主人再加 `docs:permission.member:create`。
+     加完权限记得**创建并发布版本**，否则不生效
 4. **事件与回调**：
    - 「事件订阅」选择**长连接**，订阅 `im.message.receive_v1`；
    - 「回调配置」添加 `card.action.trigger`（需要卡片交互时），同样走长连接
@@ -114,9 +118,35 @@ dsh plugin --profile web add file:/绝对路径/dsh-im-lark
     longTaskReminders: true # 独立模式：回合耗时超过阈值时发完成提醒
     longTaskMinutes: 30     # 长任务阈值（1–1440 分钟）
     failureReminders: true  # 独立模式：回合失败或被外部中止时立刻提醒
+    agentTools: true        # 注册模型工具（发消息/图片、读写云文档）
+    docBaseUrl: ''          # 生成文档链接的前缀，如 https://x.feishu.cn；留空则查文件列表
+    docFolderToken: ''      # 新建文档放进哪个应用文件夹；留空用应用根目录
 ```
 
 面板能改的项会落到 `$DSH_HOME/.dsh-im-lark/config.json`，卸载重装后沿用。凭据单独存 `credentials.json`，目录 0700、文件 0600，日志与错误信息里只出现 App ID 尾号；面板显示完整 App ID 与绑定时间，Secret 不回显。
+
+## 模型工具
+
+插件把已有能力注册成模型工具，Web 会话与 IM 会话里的 agent 都能直接调用：
+
+| 工具 | 作用 |
+| --- | --- |
+| `lark_send_message` | 把一段 Markdown 发到主人私聊，可带卡片标题 |
+| `lark_send_image` | 把本机一张图片发到主人私聊（png/jpg/jpeg/webp/gif，≤10 MB） |
+| `lark_doc_read` | 按 URL 或 token 读 docx 纯文本；`include_blocks` 时附带块列表与 `block_id` |
+| `lark_doc_create` | 新建 docx 并写入 Markdown，然后尝试把主人加为协作者 |
+| `lark_doc_append` | 向已有 docx 末尾追加 Markdown |
+| `lark_doc_update` | 替换一个文本块的文字（先用 `lark_doc_read` 取 `block_id`） |
+| `lark_doc_delete` | 删除**本插件创建过**的文档；只认 `documents.json` 里登记过的 id |
+
+发送类工具没有 `to` 参数，收件人恒为主人。文档工具只用应用身份：新建的文档在「应用云空间」，
+要主人在网页端看到，需要 `docs:permission.member:create` 把它加为协作者（创建时会自动尝试，
+失败只给警告）；读主人已有的文档，则需要所有者在文档「… → 更多 → 添加文档应用」里把应用加进去。
+`lark_doc_read` 的纯文本截断到 20,000 字符，块列表最多 500 条。
+
+> 这七个工具已注册并有单元测试覆盖，发消息/图片复用已验收的出站链路；**文档链路尚未在真实租户
+> 跑通**——当前应用只有 docx 读写与转换权限，没有建文档、删文档、加协作者所需 scope。补齐权限
+> 并发布版本后，建议先用一篇测试文档验证建、读、追加、改、删，再交给 agent 日常使用。
 
 ## 独立会话命令
 

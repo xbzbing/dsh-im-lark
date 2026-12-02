@@ -74,6 +74,10 @@ The created app still needs its permissions and event subscriptions confirmed (n
    - `im:message:send_as_bot` (send messages as the bot)
    - `im:resource` (upload/download images and files)
    - Reaction permissions (optional): the reaction-related scopes in the console. Missing them does not break the main flow; the "processing" hint degrades to not being sent
+   - Cloud docs (optional, for the model tools): `docx:document:readonly`, `docx:document:write_only`,
+     `docx:document.block:convert`, `wiki:node:read`; add `docx:document` to create documents,
+     `drive:drive` to delete them, and `docs:permission.member:create` to share a document with the owner.
+     After adding scopes, **create and publish a version**, otherwise they do not take effect
 4. **Events & callbacks**:
    - "Event subscriptions": choose the **long connection** mode and subscribe to `im.message.receive_v1`;
    - "Callback configuration": add `card.action.trigger` (needed for card interactions), also over the long connection
@@ -100,9 +104,38 @@ Static config lives in the profile patch; restart to apply:
     longTaskReminders: true # standalone: send a completion reminder when a turn exceeds the threshold
     longTaskMinutes: 30     # long-task threshold (1–1440 minutes)
     failureReminders: true  # standalone: report a failed or externally aborted turn immediately
+    agentTools: true        # register model tools (send messages/images, read/write cloud docs)
+    docBaseUrl: ''          # prefix for generated doc links, e.g. https://x.feishu.cn; empty falls back to the file list
+    docFolderToken: ''      # app folder for new documents; empty uses the app root
 ```
 
 Items editable in the panel are written to `$DSH_HOME/.dsh-im-lark/config.json` and survive a reinstall. Credentials live in `credentials.json` (directory 0700, file 0600); logs and errors only ever show the last six characters of the App ID. The panel shows the full App ID and binding time; the Secret is never echoed.
+
+## Model tools
+
+The plugin exposes its existing capabilities as model tools, available to agents in both Web and IM sessions:
+
+| Tool | Effect |
+| --- | --- |
+| `lark_send_message` | Send Markdown to the owner's DM, with an optional card title |
+| `lark_send_image` | Send a local image to the owner's DM (png/jpg/jpeg/webp/gif, ≤10 MB) |
+| `lark_doc_read` | Read docx plain text by URL or token; `include_blocks` also returns blocks and `block_id`s |
+| `lark_doc_create` | Create a docx with Markdown, then try to add the owner as a collaborator |
+| `lark_doc_append` | Append Markdown to an existing docx |
+| `lark_doc_update` | Replace the text of one text block (get `block_id` via `lark_doc_read` first) |
+| `lark_doc_delete` | Delete a document **created by this plugin**; only IDs recorded in `documents.json` are accepted |
+
+The send tools have no `to` parameter: the recipient is always the owner. Doc tools use the app identity
+only, so new documents live in the app's cloud space. For the owner to see one in the web UI, the app must
+add them as a collaborator (`docs:permission.member:create`); creation attempts this automatically and only
+warns on failure. To read an existing owner document, the owner must add the app via "… → More → Add document app".
+`lark_doc_read` truncates plain text at 20,000 characters and returns at most 500 blocks.
+
+> All seven tools are registered and unit-tested, and the send paths reuse the already-verified outbound
+> pipeline; **the document path has not been exercised against a real tenant** — the current app only has
+> docx read/write and convert scopes, not the ones needed to create, delete or share. After adding the
+> scopes and publishing a version, verify create/read/append/update/delete on a scratch document before
+> relying on it.
 
 ## Standalone commands
 
