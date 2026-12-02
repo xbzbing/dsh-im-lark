@@ -5,12 +5,13 @@
  * 只有核心不在/开关关掉时才会走到这里。所以这里不再判断「要不要让位」，只负责
  * 把消息变成会话输入、把回合结果发回飞书。
  *
- * 命令自己解析：`/help /new /sessions /switch /status /stop /send /queue /trace`。不进
- * 模型，也不写进会话历史。
+ * 命令自己解析：`/help /new /sessions /switch /status /stop /models /model /send /queue /trace`。
+ * 不进模型，也不写进会话历史。
  */
 
 import { randomUUID } from 'node:crypto';
 
+import { errorDetail } from './host-context.ts';
 import { DoneAlign } from './done-align.ts';
 import { buildContent } from './prompt-content.ts';
 import { markLabel, sessionLabel } from './session-list.ts';
@@ -18,7 +19,7 @@ import { SendWatcher } from './session-watch.ts';
 import { asRecord, modelFromAssistantMessage, textFromAssistantMessage } from './session-text.ts';
 import { ModelCommands } from './standalone-models.ts';
 import type { ModelCatalog } from './standalone-models.ts';
-import { formatDuration, statusLine, statusTextOf } from './standalone-status.ts';
+import { formatDuration, modelLabel, statusLine, statusTextOf } from './standalone-status.ts';
 import type { TraceRecord } from './standalone-status.ts';
 import { handleSendCommand } from './standalone-send.ts';
 import { handleSessionsCommand } from './standalone-sessions.ts';
@@ -219,7 +220,12 @@ export class StandaloneChat {
         // 无论有没有回答都结算：这一轮已经消耗掉这些消息，留在队里只会被下一轮错认。
         const settled = this.#align.settle();
         if (answer === '') return;
-        this.#lastTrace = { model: this.#model, durationMs: Math.max(0, this.#now() - this.#startedAt), at: this.#now() };
+        this.#lastTrace = {
+          model: this.#model,
+          provider: this.#modelProvider,
+          durationMs: Math.max(0, this.#now() - this.#startedAt),
+          at: this.#now(),
+        };
         // 回答真正发出去才算这一轮结束；发送失败（含没有目标会话）只留「收到」，不给假信号。
         void this.#reply(answer, this.#lastTrace)
           .then((delivered) => {
@@ -227,7 +233,7 @@ export class StandaloneChat {
             for (const messageId of settled) this.#markDone?.(messageId);
           })
           .catch((error: unknown) => {
-            this.#logger.warn?.('独立模式回复失败', errorText(error));
+            this.#logger.warn?.('独立模式回复失败', errorDetail(error));
           });
         return;
       }
@@ -297,7 +303,7 @@ export class StandaloneChat {
       if (accepted.accepted === false) return '会话没有接受这条消息（可能已停止或已关闭）。';
       return null;
     } catch (error) {
-      this.#logger.warn?.('独立模式提交失败', errorText(error));
+      this.#logger.warn?.('独立模式提交失败', errorDetail(error));
       return '提交失败，消息没有进会话。稍后再试。';
     }
   }
@@ -366,7 +372,7 @@ export class StandaloneChat {
         await this.#reply(
           this.#lastTrace === null
             ? '还没有收到过回答。'
-            : `上一条回答：模型 ${this.#lastTrace.model === '' ? '未知' : this.#lastTrace.model}，耗时 ${formatDuration(this.#lastTrace.durationMs)}。`,
+            : `上一条回答：模型 ${this.#lastTrace.model === '' ? '未知' : modelLabel(this.#lastTrace.provider, this.#lastTrace.model)}，耗时 ${formatDuration(this.#lastTrace.durationMs)}。`,
         );
         return false;
       case 'send':
@@ -480,6 +486,3 @@ export class StandaloneChat {
   }
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}

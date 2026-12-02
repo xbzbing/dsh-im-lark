@@ -1261,7 +1261,7 @@ test('模型：新会话没有 model/selection，状态行从回答的 source �
 
     const last = h.deliveries.at(-1)!.text;
     assert.match(last, /在。/);
-    assert.match(last, /模型 DeepSeek-V4\.1-Flash · 耗时 0 秒/u);
+    assert.match(last, /模型 baidu-oneapi\/DeepSeek-V4\.1-Flash · 耗时 0 秒/u);
   });
 });
 
@@ -1290,7 +1290,7 @@ test('模型：/models 编号列出目录并标出当前模型', async () => {
   });
 });
 
-test('模型：/model <序号> 切换并回写当前模型，/trace 随之更新', async () => {
+test('模型：/model <序号> 切换并回写当前模型，无参 /model 看到新值', async () => {
   await withTempDir(async (dir) => {
     const selected: Array<{ sessionId: string; provider: string; model: string }> = [];
     const h = await harness(dir.path, {

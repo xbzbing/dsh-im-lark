@@ -11,6 +11,7 @@
  * - `/model` 的参数有长度上限，超长不交给宿主。
  */
 
+import { errorDetail } from './host-context.ts';
 import type { LarkLogger } from './lark/connection.ts';
 import type { StandaloneController } from './standalone-types.ts';
 import type { DirectBinding } from './state/direct.ts';
@@ -150,7 +151,7 @@ export class ModelCommands {
     } catch (error) {
       // 宿主原文可能带端点与内部路径：只进日志，回飞书的是错误码 + 固定建议。
       const code = errorCodeOf(error);
-      this.#host.logger?.warn?.('切换模型失败', errorText(error));
+      this.#host.logger?.warn?.('切换模型失败', errorDetail(error));
       await this.#host.reply(`切换失败（${code}）：请确认该模型可用，或发 \`/models\` 重新选择。`);
     }
   }
@@ -172,7 +173,7 @@ export class ModelCommands {
           return id === '' ? [] : [id];
         });
       } catch (error) {
-        this.#host.logger?.warn?.('读取模型供应商目录失败', errorText(error));
+        this.#host.logger?.warn?.('读取模型供应商目录失败', errorDetail(error));
         await this.#host.reply('读取模型目录失败：宿主没有返回可用的供应商列表。');
         return null;
       }
@@ -194,7 +195,7 @@ export class ModelCommands {
         const provider = providers[index]!;
         if (outcome.status === 'rejected') {
           failures.push(provider);
-          this.#host.logger?.debug?.('模型目录读取失败', `${provider}：${errorText(outcome.reason)}`);
+          this.#host.logger?.debug?.('模型目录读取失败', `${provider}：${errorDetail(outcome.reason)}`);
           continue;
         }
         for (const entry of outcome.value.models) {
@@ -273,10 +274,6 @@ function errorCodeOf(error: unknown): string {
     if (typeof message === 'string' && message !== '') return message.slice(0, 80);
   }
   return 'unknown';
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {

@@ -7,14 +7,21 @@
 
 export interface TraceRecord {
   model: string;
+  /** 模型所属供应商；空串表示未知。 */
+  provider: string;
   durationMs: number;
   at: number;
+}
+
+/** `provider/model`，provider 未知时只给 model。 */
+export function modelLabel(provider: string, model: string): string {
+  return provider === '' ? model : `${provider}/${model}`;
 }
 
 /** 回复末尾的状态行：耗时必有，模型有才显示。 */
 export function statusLine(trace: TraceRecord): string {
   const parts = [`耗时 ${formatDuration(trace.durationMs)}`];
-  if (trace.model !== '') parts.unshift(`模型 ${trace.model}`);
+  if (trace.model !== '') parts.unshift(`模型 ${modelLabel(trace.provider, trace.model)}`);
   return `_${parts.join(' · ')}_`;
 }
 
@@ -37,9 +44,7 @@ export interface StatusTextInput {
 
 /** `/status` 的正文。 */
 export function statusTextOf(input: StatusTextInput): string {
-  const model = input.model === ''
-    ? '未知（还没收到回答）'
-    : `${input.provider === '' ? '' : `${input.provider}/`}${input.model}`;
+  const model = input.model === '' ? '未知（还没收到回答）' : modelLabel(input.provider, input.model);
   return [
     '独立模式',
     '',
