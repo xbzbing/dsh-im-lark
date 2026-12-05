@@ -164,14 +164,20 @@ test('指令面板：顺序不对时删掉重建，平台最终按目标顺序',
   assert.deepEqual(created, [...SLASH_COMMANDS].reverse().map((entry) => entry.command));
 });
 
-test('指令面板：图标或描述变了也重建（否则改了文案永远同步不到）', async () => {
-  const stale = { ...specOf('new'), zh: '旧文案' };
-  const fake = FakeFeishu.from([...[...SLASH_COMMANDS].reverse().slice(1).map((entry) => specOf(entry.command)), stale]);
-  const result = await syncSlashPanel({ app: APP, commands: SLASH_COMMANDS, fetch: fake.fetch, delay: fake.delay });
-  assert.equal(result.ok, true);
-  assert.equal(result.changed, true);
-  assert.ok(fake.rows.some((row) => row.command === 'new' && row.description === specOf('new').zh));
-});
+for (const change of [{ zh: '旧文案' }, { icon: 'skill_outlined' }]) {
+  test(`指令面板：仅${'icon' in change ? '图标' : '描述'}变了也重建`, async () => {
+    const stale = { ...specOf('new'), ...change };
+    const fake = FakeFeishu.from([...[...SLASH_COMMANDS].reverse().slice(1).map((entry) => specOf(entry.command)), stale]);
+    const result = await syncSlashPanel({ app: APP, commands: SLASH_COMMANDS, fetch: fake.fetch, delay: fake.delay });
+    assert.equal(result.ok, true);
+    assert.equal(result.changed, true);
+    assert.ok(fake.rows.some((row) => row.command === 'new'
+      && row.description === specOf('new').zh && row.icon === specOf('new').icon));
+    const again = await syncSlashPanel({ app: APP, commands: SLASH_COMMANDS, fetch: fake.fetch, delay: fake.delay });
+    assert.equal(again.ok, true);
+    assert.equal(again.changed, false, '对齐新图标后不应反复重建');
+  });
+}
 
 test('指令面板：同名重复条目每个 id 只删一次，不会残留或反复重建', async () => {
   const fake = FakeFeishu.from([...[...SLASH_COMMANDS].reverse().map((entry) => specOf(entry.command))]);

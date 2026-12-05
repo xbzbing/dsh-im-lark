@@ -23,19 +23,20 @@ export type { SlashCommandSpec } from './lark/slash-commands.ts';
 /**
  * 独立模式下本插件实际实现的命令，按使用频率排：会话操作用得最多，状态与说明垫底。
  * 与 `standalone-command.ts` 的解析表一一对应（`test/unit/slash-panel.test.ts` 有契约测试）。
+ * 图标按功能区分，只用飞书 Slash Command 文档里的键（见 docs/protocol 第 17 节）。
  */
 export const SLASH_COMMANDS: readonly SlashCommandSpec[] = [
-  { command: 'new', zh: '开一个新会话', en: 'Start a fresh session', icon: 'chat-ai_outlined' },
-  { command: 'sessions', zh: '列出会话与序号', en: 'List sessions with numbers', icon: 'chat-ai_outlined' },
-  { command: 'switch', zh: '切换当前会话', en: 'Switch the current session', icon: 'folder_outlined' },
-  { command: 'send', zh: '发到指定会话', en: 'Send to a session', icon: 'promptword_outlined' },
-  { command: 'queue', zh: '排队到目标会话', en: 'Queue to a session', icon: 'promptword_outlined' },
+  { command: 'new', zh: '开一个新会话', en: 'Start a fresh session', icon: 'add-chat-ai_outlined' },
+  { command: 'sessions', zh: '列出会话与序号', en: 'List sessions with numbers', icon: 'folder_outlined' },
+  { command: 'switch', zh: '切换当前会话', en: 'Switch the current session', icon: 'ai-trans-switch_outlined' },
+  { command: 'send', zh: '发到指定会话', en: 'Send to a session', icon: 'sent_outlined' },
+  { command: 'queue', zh: '排队到目标会话', en: 'Queue to a session', icon: 'waiting_outlined' },
   { command: 'stop', zh: '中止正在跑的回合', en: 'Stop the running turn', icon: 'clear_outlined' },
-  { command: 'models', zh: '列出可用模型', en: 'List available models', icon: 'ai-functions_outlined' },
-  { command: 'model', zh: '查看或切换当前模型', en: 'Show or switch the current model', icon: 'ai-functions_outlined' },
-  { command: 'status', zh: '会话与运行状态', en: 'Session and runtime status', icon: 'ai-functions_outlined' },
-  { command: 'trace', zh: '上一条回答的模型与耗时', en: 'Last answer model and duration', icon: 'ai-functions_outlined' },
-  { command: 'help', zh: '命令说明', en: 'Show help', icon: 'promptword_outlined' },
+  { command: 'models', zh: '列出可用模型', en: 'List available models', icon: 'database_outlined' },
+  { command: 'model', zh: '查看或切换当前模型', en: 'Show or switch the current model', icon: 'robot_outlined' },
+  { command: 'status', zh: '会话与运行状态', en: 'Session and runtime status', icon: 'diagnosis-ai_outlined' },
+  { command: 'trace', zh: '上一条回答的模型与耗时', en: 'Last answer model and duration', icon: 'ai-reminder_outlined' },
+  { command: 'help', zh: '命令说明', en: 'Show help', icon: 'explanation-ai_outlined' },
 ];
 
 /**
@@ -254,4 +255,3 @@ async function alreadyPresent(client: SlashCommandsClient, command: string): Pro
     return false;
   }
 }
-

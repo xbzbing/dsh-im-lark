@@ -17,19 +17,25 @@ import { syncSlashPanel } from './slash-panel.ts';
 import type { SlashCommandSpec, SyncPanelResult } from './slash-panel.ts';
 import type { CommandInfo } from './protocol.ts';
 
-/** 核心命令 → 面板条目的图标；没列到的用通用键。 */
+/**
+ * 核心命令按功能选图标；同义功能与独立模式保持一致，没列到的用通用键。
+ * 核心 `/trace` 是追踪进展，不是独立模式的耗时查询，因此用搜索图标而非时钟。
+ * 所有键来自飞书 Slash Command 文档，见 docs/protocol 第 17 节。
+ */
 const CORE_ICONS: Readonly<Record<string, string>> = {
-  help: 'promptword_outlined',
-  new: 'chat-ai_outlined',
-  sessions: 'chat-ai_outlined',
-  send: 'promptword_outlined',
+  help: 'explanation-ai_outlined',
+  pair: 'member_outlined',
+  new: 'add-chat-ai_outlined',
+  sessions: 'folder_outlined',
+  send: 'sent_outlined',
   stop: 'clear_outlined',
   compact: 'ai-block_outlined',
-  status: 'ai-functions_outlined',
-  trace: 'ai-functions_outlined',
-  quiet: 'ai-functions_outlined',
-  weekly: 'ai-functions_outlined',
-  daily: 'ai-functions_outlined',
+  status: 'diagnosis-ai_outlined',
+  trace: 'search-ai_outlined',
+  quiet: 'ai-notification_outlined',
+  intents: 'flag_outlined',
+  weekly: 'calendar-line_outlined',
+  daily: 'ai-doc_outlined',
 };
 
 /**
