@@ -131,6 +131,6 @@
   "longTask.failureHint": "Notify immediately when a turn fails or is aborted externally, regardless of duration. A stop you pressed yourself does not count.",
   "meta": {
     "title": "Lark Bot",
-    "description": "IM bridge that connects Lark to DeepSeek Harness"
+    "description": "Feishu / Lark sessions and cloud-document tools for DeepSeek Harness, with owner-DM messaging and authorized cloud-document operations"
   }
 }

@@ -131,6 +131,6 @@
   "longTask.failureHint": "回合失败或被外部中止时立刻提醒，不看耗时。自己按的停止不算失败。",
   "meta": {
     "title": "飞书机器人",
-    "description": "把飞书（Lark）接入 DeepSeek Harness 的 IM 桥插件"
+    "description": "DeepSeek Harness 的飞书 / Lark 会话与云文档工具插件，支持主人私聊收发与已授权云文档操作"
   }
 }

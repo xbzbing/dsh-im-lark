@@ -2,11 +2,17 @@
 
 [简体中文](README.md) · **English**
 
-![dsh-im-lark: bring Feishu / Lark into DeepSeek Harness](assets/hero.en.png)
+![dsh-im-lark: Feishu / Lark sessions and cloud-document tools](assets/hero.en.png)
 
-Connect a Feishu / Lark bot to DeepSeek Harness: DM the bot in Feishu and it is the same as chatting in the Web UI.
+A Feishu / Lark session and cloud-document tool plugin for DeepSeek Harness: drive sessions from Feishu, or let agents in Web or IM sessions read authorized documents, turn reports into Feishu / Lark cloud documents and send results to the owner's DM.
 
-Two independent modes:
+| Use case | Available capabilities |
+| --- | --- |
+| **Chat from anywhere** | DM the bot or @mention it in a group, exchange text, images and files, and receive question and task reminders |
+| **Keep results in documents** | Read authorized new-generation online documents (including document content in a knowledge base), create documents, append Markdown, replace text blocks and delete plugin-created documents in its registry |
+| **Get results in your DM** | Have an agent send Markdown cards, local images or files to the owner's DM |
+
+Session access has two independent modes; cloud-document and send tools are available in Web / IM sessions in either mode, registered according to the app permissions:
 
 | Mode | Switch | Needs the core | Behaviour |
 | --- | --- | --- | --- |
@@ -17,6 +23,7 @@ The two modes are mutually exclusive: the core is used only when "Use my super a
 
 ## Features
 
+- **Feishu / Lark cloud documents**: read titles, content and blocks of authorized new-generation online documents (including documents in a knowledge base); create documents with Markdown, append at the end, replace one text block and delete plugin-created documents in its registry. App identity only; adding the owner as a collaborator after creation is best-effort. No sheets, bitable or wiki space and node management (see "Model tools" below for link formats, permissions and boundaries)
 - **Inbound**: text, rich text, images and files; images and files are saved to the plugin workspace (the session working directory in standalone mode) and their local paths are included in the message; voice, video and stickers get an explicit notice instead of being dropped silently
 - **Outbound**: Markdown cards, images and files; long answers are split by both character count and card size limits
 - **Quoted replies**: answers quote the message that triggered them, in DMs and groups alike
@@ -117,27 +124,29 @@ Items editable in the panel are written to `$DSH_HOME/.dsh-im-lark/config.json` 
 
 ## Model tools
 
-The plugin exposes its existing capabilities as model tools, available to agents in both Web and IM sessions:
+Five cloud-document tools plus three send tools are available to agents in both Web and IM sessions (registration depends on the app scopes; see the permission notes below):
 
 | Tool | Effect |
 | --- | --- |
 | `lark_send_message` | Render Markdown as a Feishu card and send it to the owner's DM, with an optional title |
 | `lark_send_image` | Send a local image to the owner's DM (png/jpg/jpeg/webp/gif, ≤10 MB) |
 | `lark_send_file` | Send a local file to the owner's DM (≤30 MB, type inferred from the extension) |
-| `lark_doc_read` | Read docx plain text by URL or token; `include_blocks` also returns blocks and `block_id`s |
-| `lark_doc_create` | Create a docx with Markdown, then try to add the owner as a collaborator |
-| `lark_doc_append` | Append Markdown to an existing docx |
-| `lark_doc_update` | Replace the text of one text block (get `block_id` via `lark_doc_read` first) |
-| `lark_doc_delete` | Delete a document **created by this plugin**; only IDs recorded in `documents.json` are accepted |
+| `lark_doc_read` | Read an authorized cloud document's title and plain text by document link or token (including new-generation online documents in a knowledge base); `include_blocks` also returns blocks and `block_id`s |
+| `lark_doc_create` | Create a Feishu / Lark cloud document with Markdown, then try to add the owner as a collaborator |
+| `lark_doc_append` | Append Markdown to an existing cloud document |
+| `lark_doc_update` | Replace the text of one text block in a cloud document (get `block_id` via `lark_doc_read` first) |
+| `lark_doc_delete` | Delete a cloud document **created by this plugin**; only IDs recorded in `documents.json` are accepted |
 
 The send tools have no `to` parameter: the recipient is always the owner. `lark_send_message` sends a card
 rather than plain text, so headings, lists, code blocks, quotes and tables render as Markdown; images and
 files are uploaded before sending.
 
+Here, "cloud documents" refers only to Feishu / Lark's **new-generation online documents**. In the API, `docx` is their type identifier, **not a Word `.docx` file**; this plugin does not provide Word file import or export. Document links can use `/docx/`, or `/wiki/` when pointing to a new-generation online document.
+
 Doc tools use the app identity only, so new documents live in the app's cloud space. For the owner to see one in the web UI, the app must
 add them as a collaborator (`docs:permission.member:create`); creation attempts this automatically and only
 warns on failure. To read an existing owner document, the owner must add the app via "… → More → Add document app".
-Reading a `/wiki/` link also needs `wiki:node:read` (or `wiki:wiki:readonly`).
+Reading a `/wiki/` link also needs `wiki:node:read` (or `wiki:wiki:readonly`), and the node must point to a new-generation online document; reading its content does not provide wiki space or node management.
 `lark_doc_read` truncates plain text at 20,000 characters and returns at most 500 blocks.
 
 Tools are not always registered as a full set: after binding, the plugin reads the app permissions and
@@ -153,8 +162,22 @@ categories are not shown in this card.
 > on a scratch document, which was then cleaned up. If reading permissions fails, the full tool set is
 > still used as a fallback.
 
+### Natural-language examples
+
+Describe the task directly in a Web or IM session — no need to memorize tool names. Existing documents must be authorized for the app first, and sharing a newly created document with the owner still requires the sharing scope:
+
+| Goal | Try saying |
+| --- | --- |
+| Read and summarize | "Read this authorized document `<Feishu document link or document link in a knowledge base>` and summarize the conclusions and action items." |
+| Create a report | "Turn our analysis into a Feishu document titled 'Investigation report', write the Markdown content and try to share it with me." |
+| Append a record | "Append this progress update as Markdown to the end of `<Feishu document link>`, keeping the existing content." |
+| Update one block | "Read the blocks of `<Feishu document link>` first, then replace the text block containing 'Pending confirmation' with 'Confirmed'. Leave other blocks unchanged." |
+| Clean up a test document | "Delete the test document `<Feishu document link>` just created and registered by this plugin. Do not delete other documents." |
+| Send a summary | "Send this summary to my Feishu DM as a Markdown card titled 'Investigation findings'." |
+| Send local outputs | "Send the local image `<absolute image path>` and file `<absolute file path>` to my Feishu DM." |
+
 This phase covers chat sending, inbound images/files and cloud-document operations. Group management,
-message management, sheets/bitable, wiki, calendar and similar capabilities are out of scope; see
+message management, sheets/bitable, wiki space and node management, calendar and similar capabilities are out of scope; see
 [`docs/design/一期范围与后续能力.md`](docs/design/一期范围与后续能力.md) for the follow-up plan.
 
 ## Standalone commands

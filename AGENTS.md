@@ -4,7 +4,7 @@
 
 ## 这是什么
 
-飞书 / Lark IM 桥插件：`my-superagent/v1` 的实现方，同时也是能自己跑会话的独立客户端。宿主是 DeepSeek Harness（Cordis 插件）。
+飞书 / Lark 会话与云文档工具插件：`my-superagent/v1` 的 IM 桥实现方，也是能自己跑会话的独立客户端；向 Web / IM 会话中的 agent 提供主人私聊发送与已授权飞书云文档操作。宿主是 DeepSeek Harness（Cordis 插件）。文档与权限边界见 [ADR-0012](docs/adr/0012-模型工具与文档能力.md) / [ADR-0013](docs/adr/0013-按应用权限注册模型工具.md)。
 
 ## 不能做的事
 
@@ -16,6 +16,7 @@
 6. **不把 SDK 类型泄漏到 `lark/` 之外**。`@larksuiteoapi/node-sdk` 只在 `src/host/lark/sdk.ts` 里出现，其余文件面向 `lark/api.ts`、`lark/connection.ts` 的端口。
 7. **不提交 `docs/local/`、`docs/review/`、`lib/`、`node_modules/`**。
 8. **不写没验证过的平台事实**。飞书行为要么有官方链接（记进 `docs/protocol/`），要么标「未验证」并写清怎么验证。
+9. **公共文案不裸用 `docx`**。主视觉、介绍与能力说明使用「飞书云文档」/「Feishu / Lark cloud documents」或「新版在线文档」；`docx` 仅用于必要的 API、scope、URL 术语，并注明它是飞书新版在线文档的 API 类型标识，不是 Word `.docx` 文件。本插件不提供 Word 文件导入导出。
 
 ## 文件规模
 
@@ -62,6 +63,7 @@
 - 卡片 PATCH 只在 `interactive` 类型、14 天内、单卡 5 QPS 有效，且要 `config.update_multi: true`。
 - 没有官方「正在输入」接口 → 用表情兜底：收到打 `Get`；回答真正送达后才在原消息追加 `DONE`（入队不算完成，提醒作答在结算成功时当场打，没答完不打），失败静默；同一消息的 `DONE` 在栈层去重。核心模式只认核心的 `Delivery.completes`（`owner-message-completion`），**不按 intent/refs/标题猜**——猜会误打也会漏打；旧核心不发就不打。
 - 长连接不广播：多实例只有一个收到事件，不要设计成集群消费。
+- 模型工具只用应用身份，按应用可用 scope 注册（读取权限失败时全量兜底）；发送类只发主人私聊。已有文档须对应用授权，创建后尽力分享给主人、失败只警告；知识库中的文档链接只解析到新版在线文档正文，不做空间/节点管理。修改只替换文本块，删除只认 `documents.json` 登记的本插件自建文档，不靠标题或模型自述判断归属。
 
 ## 验证阶梯
 
