@@ -153,7 +153,7 @@ test('面板：权限快照与手动刷新', async () => {
     const after = (await handleEndpoint(deps, ENDPOINTS.PERMISSIONS_REFRESH, {})) as Record<string, any>;
     assert.deepEqual(after.permissions.scopes.map((item: { scope: string }) => item.scope), ['im:message:send_as_bot', 'im:resource']);
     assert.deepEqual(after.permissions.scopes.map((item: { category: string }) => item.category), ['chat', 'chat']);
-    assert.deepEqual(after.permissions.tools, ['lark_send_message', 'lark_send_image', 'lark_send_file']);
+    assert.deepEqual(after.permissions.tools, ['lark_send_message', 'lark_send_image', 'lark_send_file', 'lark_recall_message']);
     assert.equal(after.permissions.totalTools, AGENT_TOOL_NAMES.length);
     assert.equal(typeof after.permissions.checkedAt, 'number');
   });

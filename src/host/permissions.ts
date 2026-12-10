@@ -17,6 +17,7 @@ export const AGENT_TOOL_NAMES = [
   'lark_send_message',
   'lark_send_image',
   'lark_send_file',
+  'lark_recall_message',
   'lark_doc_read',
   'lark_doc_create',
   'lark_doc_append',
@@ -63,6 +64,9 @@ const TOOL_SCOPES: Readonly<Record<AgentToolName, readonly (readonly string[])[]
   lark_send_message: [['im:message:send_as_bot']],
   lark_send_image: [['im:message:send_as_bot'], ['im:resource']],
   lark_send_file: [['im:message:send_as_bot'], ['im:resource']],
+  // 撤回接口官方写明「开启任一权限即可」：im:message / im:message:recall /
+  // im:message:send_as_bot（docs/protocol/00 §3）。真机仅 send_as_bot 的表现待验证。
+  lark_recall_message: [['im:message', 'im:message:recall', 'im:message:send_as_bot']],
   // wiki scope 只在解析 `/wiki/` 链接时用得到，而注册期不知道模型会传什么链接：
   // 把它写进「与」会让只有 docx 读权限的应用永远注册不到这个工具（ADR-0013）。
   // 缺 wiki scope 时由调用期的错误文案提示。

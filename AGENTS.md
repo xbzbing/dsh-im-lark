@@ -31,8 +31,9 @@
 - `cards.ts`：卡片 JSON 构造与 PATCH 节流（题干/选项的文字形态在 `question-text.ts`）
 - `bridge.ts`：`my-superagent/v1` 的 provider / handle 实现（降级文本与回执错误辅助在 `bridge-text.ts`）
 - `media.ts`：媒体类型 → 文件后缀，入站与出站共用
-- `agent-tools.ts` / `agent-tool-sync.ts` / `permissions.ts`：模型工具定义、按应用 scope 注册与重注册
+- `agent-tools.ts` / `agent-tool-recall.ts` / `agent-tool-helpers.ts` / `agent-tool-sync.ts` / `permissions.ts`：模型工具定义（撤回工具在 recall，参数/schema 小工具在 helpers，避免循环 import）、按应用 scope 注册与重注册
 - `docs.ts` / `state/docs.ts`：文档 URL 解析与块操作、可删除文档的登记表
+- `state/sent.ts`：已发消息登记表（撤回边界；出站链路每发一条登记一条，撤回前先查表）
 - `local-file.ts`：本机文件读取，先按大小/类型拦一道
 - `standalone.ts`：独立会话与命令分发（解析在 `standalone-command.ts`，`/sessions` 编排在 `standalone-sessions.ts`，`/send` 与 `/queue` 编排在 `standalone-send.ts`，`/switch` 编排在 `standalone-switch.ts`，`/models` 与 `/model` 在 `standalone-models.ts`，状态文案在 `standalone-status.ts`，公共类型在 `standalone-types.ts`）
 - `session-list.ts` / `session-watch.ts`：`/sessions` 的列表与序号、`/send` 等一轮回答
@@ -61,6 +62,7 @@
 - 文本体 ≤ 150 KB、卡片 ≤ 30 KB；超长先切段，别等平台报 230025。
 - 发消息 5 QPS（按用户 / 按群），走内置限速，429 用 `retryDelayMs` 退避。
 - 卡片 PATCH 只在 `interactive` 类型、14 天内、单卡 5 QPS 有效，且要 `config.update_multi: true`。
+- 撤回走 `DELETE /im/v1/messages/:message_id`：只能撤回机器人自己发的消息，时限由企业管理员配置（默认 24 小时，超时报 230009）；撤回只动 `state/sent.ts` 登记表里的消息，登记表是唯一边界（与 `documents.json` 同思路）。
 - 没有官方「正在输入」接口 → 用表情兜底：收到打 `Get`；回答真正送达后才在原消息追加 `DONE`（入队不算完成，提醒作答在结算成功时当场打，没答完不打），失败静默；同一消息的 `DONE` 在栈层去重。核心模式只认核心的 `Delivery.completes`（`owner-message-completion`），**不按 intent/refs/标题猜**——猜会误打也会漏打；旧核心不发就不打。
 - 长连接不广播：多实例只有一个收到事件，不要设计成集群消费。
 - 模型工具只用应用身份，按应用可用 scope 注册（读取权限失败时全量兜底）；发送类只发主人私聊。已有文档须对应用授权，创建后尽力分享给主人、失败只警告；知识库中的文档链接只解析到新版在线文档正文，不做空间/节点管理。修改只替换文本块，删除只认 `documents.json` 登记的本插件自建文档，不靠标题或模型自述判断归属。

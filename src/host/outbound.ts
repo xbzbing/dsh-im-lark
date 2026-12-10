@@ -22,6 +22,7 @@ import type { LarkLogger } from './lark/connection.ts';
 import { LarkFailure, retryDelayMs, toLarkFailure } from './lark/errors.ts';
 import type { LarkFailureKind } from './lark/errors.ts';
 import { RateGate } from './rate-limit.ts';
+import type { SentMessageRecord } from './state/sent.ts';
 
 /** 回执里的错误码，取值与 `my-superagent/v1` 对齐。 */
 export type OutboundErrorCode = 'window-closed' | 'rate-limited' | 'auth-expired' | 'too-long' | 'other';
@@ -80,6 +81,11 @@ export interface OutboundChannelOptions {
   maxAttempts?: number;
   /** 退避等待实现，测试可注入。 */
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * 每条消息真正发出去之后回调（撤回登记用）。回调抛错只记日志，不影响发送；
+   * 部分分段失败时已发出的段落也都会回调到。
+   */
+  onSent?: (record: SentMessageRecord) => void;
 }
 
 interface Part {
@@ -110,6 +116,7 @@ export class OutboundChannel {
   readonly #gate: RateGate;
   readonly #maxAttempts: number;
   readonly #sleep: (ms: number) => Promise<void>;
+  readonly #onSent: ((record: SentMessageRecord) => void) | undefined;
   /** 幂等表：只放成功（或已判定不可重试）的结果。 */
   readonly #receipts = new Map<string, OutboundReceipt>();
   /** 断点：已经发到第几段、已发出哪些 id。 */
@@ -124,6 +131,7 @@ export class OutboundChannel {
     this.#gate = options.gate ?? new RateGate({ max: SEND_QPS, windowMs: SEND_WINDOW_MS, now: this.#now });
     this.#maxAttempts = Math.max(1, options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS);
     this.#sleep = options.sleep ?? sleep;
+    this.#onSent = options.onSent;
   }
 
   /** 交付一段回答。可重复调用：同 `deliveryId` 只会真正发一次。 */
@@ -158,6 +166,14 @@ export class OutboundChannel {
         progress.parts = index + 1;
         progress.signature = signature;
         this.#rememberProgress(input.deliveryId, progress);
+        this.#emitSent({
+          messageId,
+          chatId,
+          kind: part.kind,
+          label: part.label,
+          deliveryId: input.deliveryId,
+          sentAt: this.#now(),
+        });
       } catch (error) {
         const failure = toLarkFailure(error);
         const code = errorCodeOf(failure.kind);
@@ -197,7 +213,8 @@ export class OutboundChannel {
     for (const segment of input.card === undefined ? splitMarkdown(input.text, this.#maxText) : []) {
       // 字符没超但字节超了（表情、多字节字符多）：继续对半切，直到装得下。
       for (const piece of shrinkToCardLimit(segment, render)) {
-        parts.push({ kind: 'card', label: '回答', payload: cardContent(render(piece)) });
+        // label 兼作撤回列表的区分度：有标题用标题，纯内容卡退回「回答」，不存正文。
+        parts.push({ kind: 'card', label: input.title ?? '回答', payload: cardContent(render(piece)) });
       }
     }
 
@@ -292,6 +309,16 @@ export class OutboundChannel {
 
   #rememberProgress(deliveryId: string, progress: Progress): void {
     remember(this.#progress, deliveryId, progress, RECEIPTS_MAX);
+  }
+
+  /** 撤回登记是旁路：它失败不能把已经发出去的消息判成发送失败。 */
+  #emitSent(record: SentMessageRecord): void {
+    if (this.#onSent === undefined) return;
+    try {
+      this.#onSent(record);
+    } catch (error) {
+      this.#logger.warn?.('登记已发消息失败', error instanceof Error ? error.message : String(error));
+    }
   }
 }
 

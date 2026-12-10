@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { truncate, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
@@ -10,6 +11,7 @@ import type { LarkDocsApi } from '../../src/host/lark/docs.ts';
 import { unavailableDocsApi } from '../../src/host/lark/docs.ts';
 import type { LarkStack } from '../../src/host/stack.ts';
 import { DocumentStore } from '../../src/host/state/docs.ts';
+import { SentMessageStore } from '../../src/host/state/sent.ts';
 import { withTempDir } from './helpers/temp.ts';
 
 function captureRegistry(): { tools: AgentToolDefinition[]; register(tool: AgentToolDefinition): () => void } {
@@ -47,10 +49,16 @@ function docsApi(overrides: Partial<LarkDocsApi> = {}): LarkDocsApi {
   return { ...unavailableDocsApi('测试未注入'), ...overrides };
 }
 
+/** 撤回走 `stack.api` 端口；只注入这一个方法的假栈。 */
+function fakeStackWithRecall(recall: (input: { messageId: string }) => Promise<void>): LarkStack {
+  return fakeStack(docsApi(), { api: { recallMessage: recall } as never });
+}
+
 function deps(input: {
   registry: ReturnType<typeof captureRegistry>;
   stack: LarkStack;
   docs: DocumentStore;
+  sent?: SentMessageStore;
   config?: ReturnType<typeof normalizePluginConfig>;
   tools?: Parameters<typeof registerAgentTools>[0]['tools'];
 }) {
@@ -60,6 +68,8 @@ function deps(input: {
     getStack: () => input.stack,
     owners: { peek: () => ({ openId: 'ou_owner', chatId: 'oc_1' }) },
     docs: input.docs,
+    // 不传时给一个不会被写到的登记表：只有撤回用例会写，且都会显式传入自己的。
+    sent: input.sent ?? new SentMessageStore({ dataDir: join(tmpdir(), `dsh-im-lark-sent-${process.pid}-${Math.random().toString(36).slice(2)}`) }),
     ...(input.tools === undefined ? {} : { tools: input.tools }),
   };
 }
@@ -77,6 +87,7 @@ test('工具：默认注册 8 个；agentTools=false 时不注册', async () => 
       'lark_send_message',
       'lark_send_image',
       'lark_send_file',
+      'lark_recall_message',
       'lark_doc_read',
       'lark_doc_create',
       'lark_doc_append',
@@ -307,5 +318,148 @@ test('删除文档：只允许登记表里的文档，删完从登记表移除',
     assert.equal(result.deleted, true);
     assert.equal(deleted, 'doxcnOwn');
     assert.equal(await store.has('doxcnOwn'), false);
+  });
+});
+
+test('撤回：不传 messageId 只列出最近发出的消息，不调用撤回接口', async () => {
+  await withTempDir(async (dir) => {
+    const registry = captureRegistry();
+    const docs = new DocumentStore({ dataDir: dir.path });
+    const sent = new SentMessageStore({ dataDir: dir.path });
+    let recalled = 0;
+    registerAgentTools(deps({
+      registry,
+      stack: fakeStackWithRecall(async () => {
+        recalled += 1;
+      }),
+      docs,
+      sent,
+    }));
+    await sent.record({ messageId: 'om_a', chatId: 'oc_1', kind: 'image', label: 'a.png', deliveryId: 'd1', sentAt: 1 });
+    await sent.record({ messageId: 'om_b', chatId: 'oc_1', kind: 'card', label: '标题', deliveryId: 'd2', sentAt: 2 });
+
+    const tool = registry.tools.find((item) => item.name === 'lark_recall_message')!;
+    const result = await tool.execute({}, { signal: new AbortController().signal }) as {
+      ok: boolean;
+      recent: Array<{ messageId: string }>;
+    };
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.recent.map((item) => item.messageId), ['om_b', 'om_a']);
+    assert.equal(recalled, 0);
+  });
+});
+
+test('撤回：只动登记表里的消息，撤成功后从登记表移除', async () => {
+  await withTempDir(async (dir) => {
+    const registry = captureRegistry();
+    const docs = new DocumentStore({ dataDir: dir.path });
+    const sent = new SentMessageStore({ dataDir: dir.path });
+    const recalled: string[] = [];
+    registerAgentTools(deps({
+      registry,
+      stack: fakeStackWithRecall(async ({ messageId }) => {
+        recalled.push(messageId);
+      }),
+      docs,
+      sent,
+    }));
+    const tool = registry.tools.find((item) => item.name === 'lark_recall_message')!;
+
+    await assert.rejects(
+      tool.execute({ messageId: 'om_stranger' }, { signal: new AbortController().signal }),
+      /只允许撤回本插件发出的消息/,
+    );
+    assert.deepEqual(recalled, []);
+
+    await sent.record({ messageId: 'om_own', chatId: 'oc_1', kind: 'card', label: '标题', deliveryId: 'd1', sentAt: 1 });
+    const result = await tool.execute(
+      { messageId: 'om_own' },
+      { signal: new AbortController().signal },
+    ) as { ok: boolean; messageId: string };
+    assert.deepEqual(result, { ok: true, messageId: 'om_own' });
+    assert.deepEqual(recalled, ['om_own']);
+    assert.equal(await sent.has('om_own'), false);
+  });
+});
+
+test('撤回：终态失败清理登记，非终态保留以便重试', async () => {
+  await withTempDir(async (dir) => {
+    const registry = captureRegistry();
+    const docs = new DocumentStore({ dataDir: dir.path });
+    const sent = new SentMessageStore({ dataDir: dir.path });
+    registerAgentTools(deps({
+      registry,
+      stack: fakeStackWithRecall(async ({ messageId }) => {
+        if (messageId === 'om_old') {
+          throw Object.assign(new Error('Message can only be recalled within one days'), { code: 230009 });
+        }
+        throw new Error('ECONNRESET');
+      }),
+      docs,
+      sent,
+    }));
+    await sent.record({ messageId: 'om_old', chatId: 'oc_1', kind: 'card', label: '', deliveryId: 'd1', sentAt: 1 });
+    await sent.record({ messageId: 'om_net', chatId: 'oc_1', kind: 'card', label: '', deliveryId: 'd2', sentAt: 2 });
+    const tool = registry.tools.find((item) => item.name === 'lark_recall_message')!;
+
+    await assert.rejects(
+      tool.execute({ messageId: 'om_old' }, { signal: new AbortController().signal }),
+      /超过撤回时限/,
+    );
+    assert.equal(await sent.has('om_old'), false, '终态失败清掉登记，别在列表里诱导重试');
+
+    await assert.rejects(
+      tool.execute({ messageId: 'om_net' }, { signal: new AbortController().signal }),
+      /ECONNRESET/,
+    );
+    assert.equal(await sent.has('om_net'), true, '网络失败保留登记，允许重试');
+  });
+});
+
+test('撤回：登记清理失败不把成功报成失败', async () => {
+  await withTempDir(async (dir) => {
+    class ForgetFails extends SentMessageStore {
+      override async forget(): Promise<void> {
+        throw new Error('disk full');
+      }
+    }
+    const registry = captureRegistry();
+    const docs = new DocumentStore({ dataDir: dir.path });
+    const sent = new ForgetFails({ dataDir: dir.path });
+    let recalled = 0;
+    registerAgentTools(deps({
+      registry,
+      stack: fakeStackWithRecall(async () => {
+        recalled += 1;
+      }),
+      docs,
+      sent,
+    }));
+    await sent.record({ messageId: 'om_ok', chatId: 'oc_1', kind: 'card', label: '', deliveryId: 'd1', sentAt: 1 });
+
+    const tool = registry.tools.find((item) => item.name === 'lark_recall_message')!;
+    const result = await tool.execute(
+      { messageId: 'om_ok' },
+      { signal: new AbortController().signal },
+    ) as { ok: boolean };
+    assert.equal(result.ok, true, '平台已撤回成功，清理失败只是留一条死记录');
+    assert.equal(recalled, 1);
+  });
+});
+
+test('撤回：不传 messageId 时栈未就绪也能列出（纯本地列表）', async () => {
+  await withTempDir(async (dir) => {
+    const registry = captureRegistry();
+    registerAgentTools({
+      registry,
+      config: normalizePluginConfig({}),
+      getStack: () => null,
+      owners: { peek: () => null },
+      docs: new DocumentStore({ dataDir: dir.path }),
+      sent: new SentMessageStore({ dataDir: dir.path }),
+    });
+    const tool = registry.tools.find((item) => item.name === 'lark_recall_message')!;
+    const result = await tool.execute({}, { signal: new AbortController().signal }) as { ok: boolean };
+    assert.equal(result.ok, true);
   });
 });

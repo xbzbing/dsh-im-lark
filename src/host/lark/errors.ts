@@ -63,12 +63,12 @@ export class LarkFailure extends Error {
 const RATE_LIMIT_CODES = new Set([99991400, 230020, 11232]);
 /** token 类错误码：需要重新配置或重新取 token。 */
 const AUTH_CODES = new Set([99991661, 99991663, 99991664, 99991668, 99991671, 99991672, 20005]);
-/** 机器人与目标关系不对：重试无用。 */
-const FORBIDDEN_CODES = new Set([230002, 230006, 230018, 230027, 230035, 230075]);
+/** 机器人与目标关系不对：重试无用（230026 是撤回他人消息时的无权限）。 */
+const FORBIDDEN_CODES = new Set([230002, 230006, 230018, 230026, 230027, 230035, 230075]);
 /** 接收者问题。 */
 const RECIPIENT_CODES = new Set([230013, 230034, 230038, 230053]);
-/** 目标已不存在或已撤回。 */
-const GONE_CODES = new Set([230011, 230019, 230110, 232009]);
+/** 目标已不存在或已撤回（230009 是超出撤回时限：同样放弃这次操作）。 */
+const GONE_CODES = new Set([230009, 230011, 230019, 230110, 232009]);
 
 function kindOfCode(code: number): LarkFailureKind | undefined {
   if (RATE_LIMIT_CODES.has(code)) return 'rate-limited';

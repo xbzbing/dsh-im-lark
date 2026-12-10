@@ -18,6 +18,7 @@ import type { LarkCardAction } from './lark/types.ts';
 import { extensionOf } from './media.ts';
 import { OutboundChannel } from './outbound.ts';
 import { PROTOCOL_V1 } from './protocol.ts';
+import type { SentMessageRecord } from './state/sent.ts';
 import type {
   AcceptResult,
   BridgeCapabilities,
@@ -70,6 +71,8 @@ export interface BridgeDeps {
    * 是否打表情（面板开关）由注入方判断；桥只在「完成且送达成功」时调用。
    */
   markDone?: (platformMessageId: string) => void;
+  /** 核心交付发出的消息登记（撤回用）；与独立模式共用同一份登记表。 */
+  onSent?: (record: SentMessageRecord) => void;
 }
 
 export interface LarkBridge {
@@ -121,6 +124,7 @@ export function createLarkBridge(deps: BridgeDeps): LarkBridge {
     maxText: deps.maxText ?? DEFAULT_MAX_TEXT_CHARS,
     logger,
     now,
+    ...(deps.onSent === undefined ? {} : { onSent: deps.onSent }),
   });
 
   let coreHandle: BridgeHandle | null = null;

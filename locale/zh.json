@@ -86,6 +86,7 @@
   "permissions.tool.lark_send_message": "发消息",
   "permissions.tool.lark_send_image": "发图片",
   "permissions.tool.lark_send_file": "发文件",
+  "permissions.tool.lark_recall_message": "撤回消息",
   "permissions.tool.lark_doc_read": "读文档",
   "permissions.tool.lark_doc_create": "建文档",
   "permissions.tool.lark_doc_append": "追加文档",

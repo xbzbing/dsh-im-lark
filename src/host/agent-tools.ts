@@ -26,7 +26,10 @@ import type { NormalizedConfig } from './config.ts';
 import type { AgentToolName } from './permissions.ts';
 import type { LarkStack } from './stack.ts';
 import type { DocumentStore } from './state/docs.ts';
+import type { SentMessageStore } from './state/sent.ts';
 import type { PluginLogger } from './host-context.ts';
+import { denyOptions, objectSchema, optionalBoolean, optionalString, requireString, stackOf } from './agent-tool-helpers.ts';
+import { recallMessageTool } from './agent-tool-recall.ts';
 import { readLocalFile } from './local-file.ts';
 
 export interface AgentToolDefinition {
@@ -50,6 +53,8 @@ export interface AgentToolDeps {
   getStack(): LarkStack | null;
   owners: { peek(): { openId: string; chatId: string } | null };
   docs: DocumentStore;
+  /** 已发消息登记表：撤回只动这里登记过的消息。 */
+  sent: SentMessageStore;
   logger?: PluginLogger;
   /** 权限允许注册的工具；省略时注册全部（未读取权限的兜底）。 */
   tools?: readonly AgentToolName[];
@@ -63,6 +68,7 @@ export function registerAgentTools(deps: AgentToolDeps): () => void {
     sendMessageTool(deps),
     sendImageTool(deps),
     sendFileTool(deps),
+    recallMessageTool(deps),
     docReadTool(deps),
     docCreateTool(deps),
     docAppendTool(deps),
@@ -409,57 +415,6 @@ function docDeleteTool(deps: AgentToolDeps): AgentToolDefinition {
         throw new Error(describeDocError(error, 'delete'));
       }
     },
-  };
-}
-
-function stackOf(deps: AgentToolDeps): LarkStack {
-  const stack = deps.getStack();
-  if (stack === null) {
-    throw new Error('飞书未就绪：先在插件面板配置 App ID / App Secret，并确认连接已启动');
-  }
-  return stack;
-}
-
-/** 状态目录里有 App Secret 与主人身份，不能被「发本机文件」这条路径读出去。 */
-function denyOptions(deps: AgentToolDeps): { denyDirs: string[] } {
-  return { denyDirs: [deps.config.dataDir] };
-}
-
-function requireString(args: unknown, key: string): string {
-  const value = (args !== null && typeof args === 'object')
-    ? (args as Record<string, unknown>)[key]
-    : undefined;
-  if (typeof value !== 'string' || value.trim() === '') throw new Error(`${key} 不能为空`);
-  return value;
-}
-
-function optionalString(args: unknown, key: string): string | undefined {
-  const value = (args !== null && typeof args === 'object')
-    ? (args as Record<string, unknown>)[key]
-    : undefined;
-  if (value === undefined) return undefined;
-  if (typeof value !== 'string') throw new Error(`${key} 必须是字符串`);
-  return value.trim() === '' ? undefined : value;
-}
-
-function optionalBoolean(args: unknown, key: string): boolean | undefined {
-  const value = (args !== null && typeof args === 'object')
-    ? (args as Record<string, unknown>)[key]
-    : undefined;
-  if (value === undefined) return undefined;
-  if (typeof value !== 'boolean') throw new Error(`${key} 必须是布尔值`);
-  return value;
-}
-
-function objectSchema(
-  properties: Record<string, unknown>,
-  required: readonly string[] = [],
-): Record<string, unknown> {
-  return {
-    type: 'object',
-    properties,
-    ...(required.length === 0 ? {} : { required }),
-    additionalProperties: true,
   };
 }
 
