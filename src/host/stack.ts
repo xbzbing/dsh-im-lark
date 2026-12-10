@@ -15,6 +15,8 @@ import { createSdkLarkApi } from './lark/api.ts';
 import type { LarkApi, SdkClientLike } from './lark/api.ts';
 import { createSdkLarkAppInfoApi, unavailableAppInfoApi } from './lark/app-info.ts';
 import type { LarkAppInfoApi, SdkAppInfoClientLike } from './lark/app-info.ts';
+import { createSdkLarkChatMembersApi, unavailableChatMembersApi } from './lark/chat-members.ts';
+import type { LarkChatMembersApi, SdkChatMembersClientLike } from './lark/chat-members.ts';
 import { createSdkLarkDocsApi, unavailableDocsApi } from './lark/docs.ts';
 import type { LarkDocsApi, SdkDocsClientLike } from './lark/docs.ts';
 import type { LarkLogger } from './lark/connection.ts';
@@ -78,6 +80,8 @@ export interface LarkStackOptions {
   createDocsApi?: (app: LarkCredentials) => LarkDocsApi;
   /** 测试注入；默认用同一个 SDK 客户端建应用信息端口。 */
   createAppInfoApi?: (app: LarkCredentials) => LarkAppInfoApi;
+  /** 测试注入；默认用同一个 SDK 客户端建群成员端口。 */
+  createChatMembersApi?: (app: LarkCredentials) => LarkChatMembersApi;
   /** 已发消息登记表（撤回边界）；不给则不登记（测试）。 */
   sent?: SentMessageStore;
   now?: () => number;
@@ -95,6 +99,7 @@ export interface LarkStack {
   readonly api: LarkApi;
   readonly docs: LarkDocsApi;
   readonly appInfo: LarkAppInfoApi;
+  readonly chatMembers: LarkChatMembersApi;
   readonly bridge: LarkBridge;
   readonly pipeline: InboundPipeline;
   readonly standalone: StandaloneChat;
@@ -107,6 +112,8 @@ export interface LarkStack {
   sendOwnerImage(input: { bytes: Uint8Array; fileName: string }): Promise<OwnerSendResult>;
   /** 给主人发一个本机文件（工具用）。 */
   sendOwnerFile(input: { bytes: Uint8Array; fileName: string }): Promise<OwnerSendResult>;
+  /** 给指定群发一张 Markdown 卡片（工具用；调用方负责校验主人与群成员边界）。 */
+  sendGroupMessage(input: { chatId: string; text: string; title?: string }): Promise<OwnerSendResult>;
   /** 主动给主人发一张可作答的卡片；没有主人或发送失败时返回 null。 */
   sendCard(card: Card): Promise<string | null>;
   /** 把已发出的卡片改成终态；失败由调用方决定吞掉还是记日志。 */
@@ -133,6 +140,10 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
     ?? (sdkClient === undefined
       ? unavailableAppInfoApi('没有注入应用信息端口')
       : createSdkLarkAppInfoApi({ client: sdkClient as unknown as SdkAppInfoClientLike }));
+  const chatMembers = options.createChatMembersApi?.(app)
+    ?? (sdkClient === undefined
+      ? unavailableChatMembersApi('没有注入群成员端口')
+      : createSdkLarkChatMembersApi({ client: sdkClient as unknown as SdkChatMembersClientLike }));
 
   // 「处理状态表情」开关同时管完成标记：关掉时收到的 Get 与完成的 DONE 都不打。
   const typing = options.typing ?? options.config.typingIndicator;
@@ -240,6 +251,25 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
   };
   const notify = async (text: string): Promise<boolean> => (await sendOwner({ text })).ok;
 
+  const sendGroupMessage = async (input: {
+    chatId: string;
+    text: string;
+    title?: string;
+  }): Promise<OwnerSendResult> => {
+    const receipt = await standaloneOutbound.deliver({
+      deliveryId: `group-${now()}-${(sequence += 1)}`,
+      chatId: input.chatId,
+      text: input.text,
+      ...(input.title === undefined ? {} : { title: input.title }),
+    });
+    return {
+      ok: receipt.errorCode === undefined,
+      messageIds: receipt.messageIds,
+      messagesSent: receipt.messagesSent,
+      ...(receipt.error === undefined ? {} : { error: receipt.error }),
+    };
+  };
+
   let cardSequence = 0;
   const sendCard = async (card: Card): Promise<string | null> => {
     const owner = options.owners.peek();
@@ -259,6 +289,7 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
     api,
     docs,
     appInfo,
+    chatMembers,
     bridge,
     pipeline,
     standalone,
@@ -267,6 +298,7 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
     sendOwnerMessage: (input) => sendOwner(input),
     sendOwnerImage: (input) => sendOwner({ images: [{ bytes: input.bytes, fileName: input.fileName }] }),
     sendOwnerFile: (input) => sendOwner({ files: [{ bytes: input.bytes, fileName: input.fileName }] }),
+    sendGroupMessage,
     sendCard,
     patchCard: async (messageId, card) => {
       await api.patchCard({ messageId, card });

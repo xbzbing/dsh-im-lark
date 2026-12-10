@@ -17,7 +17,9 @@ export const AGENT_TOOL_NAMES = [
   'lark_send_message',
   'lark_send_image',
   'lark_send_file',
+  'lark_send_group_message',
   'lark_recall_message',
+  'lark_chat_members',
   'lark_doc_read',
   'lark_doc_create',
   'lark_doc_append',
@@ -64,6 +66,14 @@ const TOOL_SCOPES: Readonly<Record<AgentToolName, readonly (readonly string[])[]
   lark_send_message: [['im:message:send_as_bot']],
   lark_send_image: [['im:message:send_as_bot'], ['im:resource']],
   lark_send_file: [['im:message:send_as_bot'], ['im:resource']],
+  // 群发必须同时能读群与成员：发送前的「主人在群、@ 对象是群成员」校验
+  // 是安全边界，不能因为缺群读权限就跳过（ADR-0012 补充）。
+  lark_send_group_message: [
+    ['im:message:send_as_bot'],
+    ['im:chat:readonly', 'im:chat', 'im:chat.members:read', 'im:chat.group_info:readonly'],
+  ],
+  // 群成员接口本身只需要群读权限；不要求发送权限，查成员与发送是两件事。
+  lark_chat_members: [['im:chat:readonly', 'im:chat', 'im:chat.members:read', 'im:chat.group_info:readonly']],
   // 撤回接口官方写明「开启任一权限即可」：im:message / im:message:recall /
   // im:message:send_as_bot（docs/protocol/00 §3）。真机仅 send_as_bot 的表现待验证。
   lark_recall_message: [['im:message', 'im:message:recall', 'im:message:send_as_bot']],

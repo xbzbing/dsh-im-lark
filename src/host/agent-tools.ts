@@ -29,6 +29,7 @@ import type { DocumentStore } from './state/docs.ts';
 import type { SentMessageStore } from './state/sent.ts';
 import type { PluginLogger } from './host-context.ts';
 import { denyOptions, objectSchema, optionalBoolean, optionalString, requireString, stackOf } from './agent-tool-helpers.ts';
+import { chatMembersTool, sendGroupMessageTool } from './agent-tool-chat.ts';
 import { recallMessageTool } from './agent-tool-recall.ts';
 import { readLocalFile } from './local-file.ts';
 
@@ -68,7 +69,9 @@ export function registerAgentTools(deps: AgentToolDeps): () => void {
     sendMessageTool(deps),
     sendImageTool(deps),
     sendFileTool(deps),
+    sendGroupMessageTool(deps),
     recallMessageTool(deps),
+    chatMembersTool(deps),
     docReadTool(deps),
     docCreateTool(deps),
     docAppendTool(deps),
