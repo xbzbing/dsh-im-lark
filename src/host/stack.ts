@@ -95,6 +95,18 @@ export interface SendResult {
   error?: string;
 }
 
+/**
+ * 群发端口：只对外暴露「已经过准入校验」的群发。
+ *
+ * 准入（机器人在群、主人在群、`mentions` 都是成员、正文没有裸 `<at>`）由
+ * `lark_send_group_message` 在发送前完成；这里不做二次校验，所以别在别处
+ * 拿它绕过工具直接发。收窄成独立端口而不是栈上再挂一个方法，就是为了让
+ * 「绕过校验」需要显式多写一行、在评审里看得见。
+ */
+export interface GroupSender {
+  send(input: { chatId: string; text: string; title?: string }): Promise<SendResult>;
+}
+
 export interface LarkStack {
   readonly app: LarkCredentials;
   readonly api: LarkApi;
@@ -113,13 +125,8 @@ export interface LarkStack {
   sendOwnerImage(input: { bytes: Uint8Array; fileName: string }): Promise<SendResult>;
   /** 给主人发一个本机文件（工具用）。 */
   sendOwnerFile(input: { bytes: Uint8Array; fileName: string }): Promise<SendResult>;
-  /**
-   * 给**已校验过**的群发一张 Markdown 卡片（只给工具层用）。
-   *
-   * 准入（机器人在群、主人在群、@ 对象是成员）由 `lark_send_group_message` 在调用前
-   * 完成；这里不做二次校验，别在别处绕过它直接调。
-   */
-  sendGroupMessage(input: { chatId: string; text: string; title?: string }): Promise<SendResult>;
+  /** 给**已校验过**的群发一张 Markdown 卡片（只给工具层用）。 */
+  readonly groupSender: GroupSender;
   /** 主动给主人发一张可作答的卡片；没有主人或发送失败时返回 null。 */
   sendCard(card: Card): Promise<string | null>;
   /** 把已发出的卡片改成终态；失败由调用方决定吞掉还是记日志。 */
@@ -260,18 +267,16 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
   };
   const notify = async (text: string): Promise<boolean> => (await sendOwner({ text })).ok;
 
-  const sendGroupMessage = async (input: {
-    chatId: string;
-    text: string;
-    title?: string;
-  }): Promise<SendResult> => {
-    const receipt = await standaloneOutbound.deliver({
-      deliveryId: `group-${now()}-${(sequence += 1)}`,
-      chatId: input.chatId,
-      text: input.text,
-      ...(input.title === undefined ? {} : { title: input.title }),
-    });
-    return toSendResult(receipt);
+  const groupSender: GroupSender = {
+    async send(input) {
+      const receipt = await standaloneOutbound.deliver({
+        deliveryId: `group-${now()}-${(sequence += 1)}`,
+        chatId: input.chatId,
+        text: input.text,
+        ...(input.title === undefined ? {} : { title: input.title }),
+      });
+      return toSendResult(receipt);
+    },
   };
 
   let cardSequence = 0;
@@ -302,7 +307,7 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
     sendOwnerMessage: (input) => sendOwner(input),
     sendOwnerImage: (input) => sendOwner({ images: [{ bytes: input.bytes, fileName: input.fileName }] }),
     sendOwnerFile: (input) => sendOwner({ files: [{ bytes: input.bytes, fileName: input.fileName }] }),
-    sendGroupMessage,
+    groupSender,
     sendCard,
     patchCard: async (messageId, card) => {
       await api.patchCard({ messageId, card });

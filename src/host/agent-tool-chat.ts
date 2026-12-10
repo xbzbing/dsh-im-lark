@@ -14,7 +14,9 @@ import { toLarkFailure } from './lark/errors.ts';
 const MAX_MENTIONS = 10;
 /** 展示用：成员名单最多渲染这么多行，完整数据仍在返回值里。 */
 const MAX_RENDERED_MEMBERS = 30;
-const OPEN_ID = /^ou_[A-Za-z0-9_-]+$/;
+const OPEN_ID = /^ou_[A-Za-z0-9_]+$/;
+/** 代码块 / 行内代码：讲解 `@` 语法时常用，里面的 `<at>` 只是示例。 */
+const CODE_SPANS = [/```[\s\S]*?```/g, /~~~[\s\S]*?~~~/g, /`[^`\n]*`/g] as const;
 
 export function chatMembersTool(deps: AgentToolDeps): AgentToolDefinition {
   return {
@@ -153,7 +155,7 @@ export function sendGroupMessageTool(deps: AgentToolDeps): AgentToolDefinition {
       const body = mentions.length === 0
         ? text
         : `${mentions.map((id) => `<at id=${id}></at>`).join(' ')}\n${text}`;
-      const result = await stack.sendGroupMessage({
+      const result = await stack.groupSender.send({
         chatId,
         text: body,
         ...(title === undefined ? {} : { title }),
@@ -170,10 +172,10 @@ export function sendGroupMessageTool(deps: AgentToolDeps): AgentToolDefinition {
   };
 }
 
-/** `oc_` 群 ID；先用第一条 lark_chat_members（不带参数）拿群列表。 */
+/** `oc_` 群 ID；先用 lark_chat_members（不带参数）拿群列表。 */
 function requireChatId(value: string): string {
   const trimmed = value.trim();
-  if (!/^oc_[A-Za-z0-9_-]+$/.test(trimmed)) {
+  if (!/^oc_[A-Za-z0-9_]+$/.test(trimmed)) {
     throw new Error('chatId 必须是群 ID（oc_ 开头）；可在 lark_chat_members 的群列表里取');
   }
   return trimmed;
@@ -198,9 +200,15 @@ function parseMentions(args: unknown): string[] {
   return unique;
 }
 
-/** `@` 只能走 mentions：正文/标题里手写 `<at>` 会绕过「必须是群成员」的校验。 */
+/**
+ * `@` 只能走 mentions：正文里手写 `<at>` 会绕过「必须是群成员」的校验。
+ *
+ * 代码块与行内代码不算（讲解语法时常这样写示例），先把它们剔掉再查；
+ * 标题走 `plain_text`，`<at>` 在标题里本来就不会渲染成 @，这里一并挡只是防呆。
+ */
 function assertNoInlineMentions(value: string, where: string): void {
-  if (/<\s*at\b/i.test(value)) {
+  const prose = CODE_SPANS.reduce((text, span) => text.replace(span, ' '), value);
+  if (/<\s*at\b/i.test(prose)) {
     throw new Error(`${where}里不要写 <at> 标签：@ 成员请用 mentions，手写标签会绕过成员校验；只是讲解语法的话请放进反引号或改写。`);
   }
 }
