@@ -69,7 +69,7 @@ async function forgetQuiet(deps: AgentToolDeps, messageId: string): Promise<void
   try {
     await deps.sent.forget(messageId);
   } catch (error) {
-    deps.logger?.debug?.(
+    deps.logger?.warn?.(
       '撤回后清理登记失败',
       error instanceof Error ? error.message : String(error),
     );
