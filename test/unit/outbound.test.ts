@@ -12,6 +12,7 @@ import {
   shrinkToCardLimit,
   splitMarkdown,
 } from '../../src/host/outbound.ts';
+import type { SentMessageRecord } from '../../src/host/state/sent.ts';
 
 interface Sent {
   kind: 'message' | 'reply';
@@ -349,4 +350,66 @@ test('文件类型：按扩展名推断，未知走 stream', () => {
   assert.equal(fileTypeOf('c.pptx'), 'ppt');
   assert.equal(fileTypeOf('d.mp4'), 'mp4');
   assert.equal(fileTypeOf('e.zip'), 'stream');
+});
+
+test('登记回调：每条真正发出的消息回调一次，回调抛错不影响发送', async () => {
+  const first = fakeApi();
+  const records: SentMessageRecord[] = [];
+  const channel = new OutboundChannel({
+    api: first.api,
+    chatId: 'oc_1',
+    maxText: 40,
+    onSent: (record) => records.push(record),
+  });
+
+  const receipt = await channel.deliver({ deliveryId: 'dlv_sent', text: '第一段。'.repeat(30) });
+  assert.equal(receipt.errorCode, undefined);
+  assert.ok(receipt.messagesSent >= 2);
+  assert.deepEqual(records.map((item) => item.messageId), receipt.messageIds, '登记顺序与回执一致');
+  for (const record of records) {
+    assert.equal(record.chatId, 'oc_1');
+    assert.equal(record.kind, 'card');
+    assert.equal(record.deliveryId, 'dlv_sent');
+    assert.ok(record.sentAt > 0);
+  }
+
+  const noisy = fakeApi();
+  const channel2 = new OutboundChannel({
+    api: noisy.api,
+    chatId: 'oc_1',
+    maxText: 40,
+    onSent: () => {
+      throw new Error('登记炸了');
+    },
+  });
+  const receipt2 = await channel2.deliver({ deliveryId: 'dlv_noisy', text: '第二段。'.repeat(30) });
+  assert.equal(receipt2.errorCode, undefined, '登记失败不能把发送判成失败');
+  assert.ok(receipt2.messagesSent >= 2);
+});
+
+test('登记回调：中途失败时已发出的段落已登记、失败的段落不登记', async () => {
+  const base = fakeApi();
+  let calls = 0;
+  const api: LarkApi = {
+    ...base.api,
+    async createMessage(input) {
+      calls += 1;
+      // 第二段发送时失败：第一段已成功发出。
+      if (calls === 2) throw new LarkFailure({ kind: 'network', message: 'boom' });
+      return base.api.createMessage(input);
+    },
+  };
+  const recorded: string[] = [];
+  const channel = new OutboundChannel({
+    api,
+    chatId: 'oc_1',
+    maxText: 40,
+    maxAttempts: 1,
+    onSent: (record) => recorded.push(record.messageId),
+  });
+
+  const receipt = await channel.deliver({ deliveryId: 'dlv_partial', text: '第一段。'.repeat(30) });
+  assert.notEqual(receipt.errorCode, undefined);
+  assert.equal(receipt.messagesSent, 1, '第一段发出、第二段失败');
+  assert.deepEqual(recorded, receipt.messageIds, '只登记真正发出去的');
 });

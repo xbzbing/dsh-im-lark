@@ -33,6 +33,7 @@ import type { StandaloneController } from './standalone.ts';
 import type { ModelCatalog } from './standalone-models.ts';
 import type { DirectBindingStore, OwnerStore } from './state/direct.ts';
 import type { ListingStore } from './state/listing.ts';
+import type { SentMessageRecord, SentMessageStore } from './state/sent.ts';
 
 export interface LarkStackOptions {
   app: LarkCredentials;
@@ -77,6 +78,8 @@ export interface LarkStackOptions {
   createDocsApi?: (app: LarkCredentials) => LarkDocsApi;
   /** 测试注入；默认用同一个 SDK 客户端建应用信息端口。 */
   createAppInfoApi?: (app: LarkCredentials) => LarkAppInfoApi;
+  /** 已发消息登记表（撤回边界）；不给则不登记（测试）。 */
+  sent?: SentMessageStore;
   now?: () => number;
 }
 
@@ -142,6 +145,15 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
     void addReaction(api, platformMessageId, REACTION_DONE);
   };
 
+  // 撤回登记：核心交付与独立模式/工具发送共用一份登记表；登记失败只记日志。
+  const onSent = (record: SentMessageRecord): void => {
+    const sent = options.sent;
+    if (sent === undefined) return;
+    void sent.record(record).catch((error: unknown) => {
+      logger.debug?.('登记已发消息失败', error instanceof Error ? error.message : String(error));
+    });
+  };
+
   const bridge = createLarkBridge({
     account: app.appId,
     api,
@@ -151,6 +163,7 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
     ...(options.health === undefined ? {} : { health: options.health }),
     ...(options.chatFor === undefined ? {} : { chatFor: options.chatFor }),
     markDone,
+    onSent,
   });
 
   const standaloneOutbound = new OutboundChannel({
@@ -158,6 +171,7 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
     maxText: options.config.maxText,
     logger,
     ...(options.now === undefined ? {} : { now: options.now }),
+    onSent,
   });
 
   const standalone = new StandaloneChat({
