@@ -23,6 +23,7 @@ const ALL_SCOPES = [
   'docx:document.block:convert',
   'wiki:node:read',
   'drive:drive',
+  'im:chat:readonly',
 ];
 
 function scope(name: string): LarkAppScope {
@@ -34,11 +35,11 @@ test('权限：全量 scope 启用全部工具；缺关键 scope 时只去掉对
 
   assert.deepEqual(
     allowedTools(ALL_SCOPES.filter((item) => item !== 'drive:drive')),
-    ['lark_send_message', 'lark_send_image', 'lark_send_file', 'lark_recall_message', 'lark_doc_read', 'lark_doc_create', 'lark_doc_append', 'lark_doc_update'],
+    ['lark_send_message', 'lark_send_image', 'lark_send_file', 'lark_send_group_message', 'lark_recall_message', 'lark_chat_members', 'lark_doc_read', 'lark_doc_create', 'lark_doc_append', 'lark_doc_update'],
   );
   assert.deepEqual(
     allowedTools(ALL_SCOPES.filter((item) => item !== 'docx:document.block:convert')),
-    ['lark_send_message', 'lark_send_image', 'lark_send_file', 'lark_recall_message', 'lark_doc_read', 'lark_doc_update', 'lark_doc_delete'],
+    ['lark_send_message', 'lark_send_image', 'lark_send_file', 'lark_send_group_message', 'lark_recall_message', 'lark_chat_members', 'lark_doc_read', 'lark_doc_update', 'lark_doc_delete'],
   );
   assert.deepEqual(
     allowedTools(ALL_SCOPES.filter((item) => item !== 'wiki:node:read')),
@@ -61,6 +62,19 @@ test('权限：撤回工具按官方「任一权限」判定（im:message / im:m
   assert.deepEqual(allowedTools(['im:resource']), [], '资源上传权限不等于撤回权限');
 });
 
+test('权限：群发需要发送 + 群读；群成员只需要群读', () => {
+  // 群读是「主人在群、@ 对象是群成员」边界校验的前置条件，缺它就不注册群发工具。
+  assert.deepEqual(allowedTools(['im:chat:readonly']), ['lark_chat_members']);
+  assert.deepEqual(
+    allowedTools(['im:message:send_as_bot', 'im:chat:readonly']),
+    ['lark_send_message', 'lark_send_group_message', 'lark_recall_message', 'lark_chat_members'],
+  );
+  assert.deepEqual(
+    allowedTools(['im:message:send_as_bot', 'im:chat']),
+    ['lark_send_message', 'lark_send_group_message', 'lark_recall_message', 'lark_chat_members'],
+  );
+});
+
 test('权限：只有 user token 能用的 scope 不算已授权', () => {
   const scopes: LarkAppScope[] = [
     { scope: 'im:message:send_as_bot', description: '', level: 1, tokenTypes: ['tenant'] },
@@ -75,7 +89,7 @@ test('权限：只有 user token 能用的 scope 不算已授权', () => {
 });
 
 test('权限：docx:document 同时覆盖读、建、追加、改；创建也可用 create scope', () => {
-  const base = ['im:message:send_as_bot', 'im:resource', 'docx:document.block:convert', 'wiki:node:read', 'drive:drive'];
+  const base = ['im:message:send_as_bot', 'im:resource', 'docx:document.block:convert', 'wiki:node:read', 'drive:drive', 'im:chat:readonly'];
   assert.deepEqual(allowedTools([...base, 'docx:document']), [...AGENT_TOOL_NAMES]);
   assert.deepEqual(allowedTools([...base, 'docx:document:create', 'docx:document:write_only', 'docx:document:readonly']), [...AGENT_TOOL_NAMES]);
 });

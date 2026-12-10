@@ -195,7 +195,9 @@ test('入口：有 tools 服务时注册模型工具，停机时逐个注销', a
       'lark_send_message',
       'lark_send_image',
       'lark_send_file',
+      'lark_send_group_message',
       'lark_recall_message',
+      'lark_chat_members',
       'lark_doc_read',
       'lark_doc_create',
       'lark_doc_append',
@@ -204,6 +206,6 @@ test('入口：有 tools 服务时注册模型工具，停机时逐个注销', a
     ]);
 
     for (const cleanup of cleanups) cleanup();
-    assert.equal(disposed, 9);
+    assert.equal(disposed, 11);
   });
 });

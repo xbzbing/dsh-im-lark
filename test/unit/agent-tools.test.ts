@@ -74,7 +74,7 @@ function deps(input: {
   };
 }
 
-test('工具：默认注册 8 个；agentTools=false 时不注册', async () => {
+test('工具：默认注册 11 个；agentTools=false 时不注册', async () => {
   await withTempDir(async (dir) => {
     const registry = captureRegistry();
     const docs = new DocumentStore({ dataDir: dir.path });
@@ -87,7 +87,9 @@ test('工具：默认注册 8 个；agentTools=false 时不注册', async () => 
       'lark_send_message',
       'lark_send_image',
       'lark_send_file',
+      'lark_send_group_message',
       'lark_recall_message',
+      'lark_chat_members',
       'lark_doc_read',
       'lark_doc_create',
       'lark_doc_append',
