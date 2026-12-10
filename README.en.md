@@ -124,23 +124,28 @@ Items editable in the panel are written to `$DSH_HOME/.dsh-im-lark/config.json` 
 
 ## Model tools
 
-Five cloud-document tools, three send tools and one recall tool are available to agents in both Web and IM sessions (registration depends on the app scopes; see the permission notes below):
+Five cloud-document tools, three DM send tools, one group-send tool, one chat-member tool and one recall tool are available to agents in both Web and IM sessions (registration depends on the app scopes; see the permission notes below):
 
 | Tool | Effect |
 | --- | --- |
 | `lark_send_message` | Render Markdown as a Feishu card and send it to the owner's DM, with an optional title |
 | `lark_send_image` | Send a local image to the owner's DM (png/jpg/jpeg/webp/gif, ≤10 MB) |
 | `lark_send_file` | Send a local file to the owner's DM (≤30 MB, type inferred from the extension) |
+| `lark_send_group_message` | Render Markdown as a card and send it to a group; verifies that the bot and the owner are both in the group first, and `mentions` only accepts member `open_id`s (other bots can be mentioned) |
 | `lark_recall_message` | Recall messages the bot sent to Feishu (cards, images, files); without `messageId` it only lists recent ones (up to 10); only messages from this plugin process recorded in `sent-messages.json` are accepted, and the recall window is set by the administrator (24 hours by default) |
+| `lark_chat_members` | Without `chatId` it lists the groups the bot is in; with `chatId` it returns the group's users and bots (bots include `app_id` and `open_id`) |
 | `lark_doc_read` | Read an authorized cloud document's title and plain text by document link or token (including new-generation online documents in a knowledge base); `include_blocks` also returns blocks and `block_id`s |
 | `lark_doc_create` | Create a Feishu / Lark cloud document with Markdown, then try to add the owner as a collaborator |
 | `lark_doc_append` | Append Markdown to an existing cloud document |
 | `lark_doc_update` | Replace the text of one text block in a cloud document (get `block_id` via `lark_doc_read` first) |
 | `lark_doc_delete` | Delete a cloud document **created by this plugin**; only IDs recorded in `documents.json` are accepted |
 
-The send tools have no `to` parameter: the recipient is always the owner. `lark_send_message` sends a card
-rather than plain text, so headings, lists, code blocks, quotes and tables render as Markdown; images and
-files are uploaded before sending.
+The DM send tools have no `to` parameter: the recipient is always the owner. `lark_send_group_message` is the
+only group-send entry: it only sends to groups where the owner is also a member, re-checks members before
+sending, and rejects a missing owner or non-member mentions. `mentions` takes member `open_id`s and prefixes
+the body with @ tags — other bots can be mentioned, but whether they respond depends on their own setup.
+`lark_send_message` and group send use cards rather than plain text, so headings, lists, code blocks, quotes
+and tables render as Markdown; images and files are uploaded before sending.
 
 Here, "cloud documents" refers only to Feishu / Lark's **new-generation online documents**. In the API, `docx` is their type identifier, **not a Word `.docx` file**; this plugin does not provide Word file import or export. Document links can use `/docx/`, or `/wiki/` when pointing to a new-generation online document.
 
@@ -158,11 +163,11 @@ and expands to the enabled tools plus only **chat and cloud-document** scopes (g
 "Cloud documents"). Use "Refresh permissions" after changing scopes to re-read immediately. Other scope
 categories are not shown in this card.
 
-> All nine tools are registered and unit-tested. On 2026-12-02 the Markdown card, image and file send
+> All eleven tools are registered and unit-tested. On 2026-12-02 the Markdown card, image and file send
 > paths were verified against a real tenant; create, read, append, update-block and delete were verified
-> on a scratch document, which was then cleaned up. On 2026-12-10 an image was sent and then recalled,
-> with the API confirming the message was deleted. If reading permissions fails, the full tool set is
-> still used as a fallback.
+> on a scratch document, which was then cleaned up. On 2026-12-10 an image was sent and then recalled
+> (the API confirmed deletion), group members were read with users/bots split, and card @ mentions were
+> verified to render. If reading permissions fails, the full tool set is still used as a fallback.
 
 ### Natural-language examples
 
