@@ -34,11 +34,11 @@ test('权限：全量 scope 启用全部工具；缺关键 scope 时只去掉对
 
   assert.deepEqual(
     allowedTools(ALL_SCOPES.filter((item) => item !== 'drive:drive')),
-    ['lark_send_message', 'lark_send_image', 'lark_send_file', 'lark_doc_read', 'lark_doc_create', 'lark_doc_append', 'lark_doc_update'],
+    ['lark_send_message', 'lark_send_image', 'lark_send_file', 'lark_recall_message', 'lark_doc_read', 'lark_doc_create', 'lark_doc_append', 'lark_doc_update'],
   );
   assert.deepEqual(
     allowedTools(ALL_SCOPES.filter((item) => item !== 'docx:document.block:convert')),
-    ['lark_send_message', 'lark_send_image', 'lark_send_file', 'lark_doc_read', 'lark_doc_update', 'lark_doc_delete'],
+    ['lark_send_message', 'lark_send_image', 'lark_send_file', 'lark_recall_message', 'lark_doc_read', 'lark_doc_update', 'lark_doc_delete'],
   );
   assert.deepEqual(
     allowedTools(ALL_SCOPES.filter((item) => item !== 'wiki:node:read')),
@@ -51,6 +51,14 @@ test('权限：全量 scope 启用全部工具；缺关键 scope 时只去掉对
 test('权限：只有 docx 读 scope 也能注册 lark_doc_read（wiki 链接在调用期提示）', () => {
   assert.deepEqual(allowedTools(['docx:document:readonly']), ['lark_doc_read']);
   assert.deepEqual(allowedTools(['wiki:node:read']), [], '只有 wiki scope 读不了 docx');
+});
+
+test('权限：撤回工具按官方「任一权限」判定（im:message / im:message:recall / send_as_bot）', () => {
+  assert.deepEqual(allowedTools(['im:message']), ['lark_recall_message']);
+  assert.deepEqual(allowedTools(['im:message:recall']), ['lark_recall_message']);
+  // send_as_bot 同时是发消息权限，所以这里两个工具都在。
+  assert.deepEqual(allowedTools(['im:message:send_as_bot']), ['lark_send_message', 'lark_recall_message']);
+  assert.deepEqual(allowedTools(['im:resource']), [], '资源上传权限不等于撤回权限');
 });
 
 test('权限：只有 user token 能用的 scope 不算已授权', () => {
@@ -145,7 +153,7 @@ test('权限缓存：成功时按 scope 过滤工具并通知订阅者', async (
     },
   }, 'cli_test');
 
-  assert.deepEqual(result.tools, ['lark_send_message', 'lark_send_image', 'lark_send_file', 'lark_doc_read']);
+  assert.deepEqual(result.tools, ['lark_send_message', 'lark_send_image', 'lark_send_file', 'lark_recall_message', 'lark_doc_read']);
   assert.equal(result.checkedAt !== null, true);
   assert.deepEqual(result.scopes.map((item) => item.scope), ['im:message:send_as_bot', 'im:resource', 'docx:document:readonly', 'wiki:node:read']);
   assert.deepEqual(states.at(-1), result.tools);
@@ -166,7 +174,7 @@ test('权限缓存：user-only scope 不进面板，也不注册对应工具', a
   }, 'cli_test');
 
   assert.deepEqual(result.scopes.map((item) => item.scope), ['im:message:send_as_bot']);
-  assert.deepEqual(result.tools, ['lark_send_message']);
+  assert.deepEqual(result.tools, ['lark_send_message', 'lark_recall_message']);
 });
 
 test('权限缓存：读取失败退回全量并带原因；reset 回到未读取', async () => {
@@ -206,7 +214,7 @@ test('权限缓存：旧应用的晚到结果不覆盖新应用', async () => {
   await oldCall;
 
   assert.deepEqual(registry.current.tools, newResult.tools);
-  assert.deepEqual(registry.current.tools, ['lark_send_message']);
+  assert.deepEqual(registry.current.tools, ['lark_send_message', 'lark_recall_message']);
 });
 
 test('权限缓存：同一应用后发请求优先，失败保留上次成功列表', async () => {

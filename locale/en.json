@@ -86,6 +86,7 @@
   "permissions.tool.lark_send_message": "Send message",
   "permissions.tool.lark_send_image": "Send image",
   "permissions.tool.lark_send_file": "Send file",
+  "permissions.tool.lark_recall_message": "Recall message",
   "permissions.tool.lark_doc_read": "Read doc",
   "permissions.tool.lark_doc_create": "Create doc",
   "permissions.tool.lark_doc_append": "Append doc",

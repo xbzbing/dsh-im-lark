@@ -38,6 +38,7 @@ import { PermissionRefresher, PermissionRegistry, shouldRefreshPermissions } fro
 import { CredentialStore } from './state/credentials.ts';
 import { DirectBindingStore, OwnerStore } from './state/direct.ts';
 import { DocumentStore } from './state/docs.ts';
+import { SentMessageStore } from './state/sent.ts';
 import { ListingStore } from './state/listing.ts';
 import type { StandaloneController } from './standalone.ts';
 import { ensurePrivateDir } from './state/files.ts';
@@ -77,6 +78,8 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
   const owners = new OwnerStore({ dataDir: normalized.dataDir, logger });
   const documents = new DocumentStore({ dataDir: normalized.dataDir, logger });
   const listing = new ListingStore({ dataDir: normalized.dataDir, logger });
+  // 已发消息登记表：撤回只动这里登记过的消息（与 documents.json 同一条边界）。
+  const sentMessages = new SentMessageStore({ dataDir: normalized.dataDir, logger });
   // 默认工作区目录与状态目录分开：会话的 cwd 不该能读到 App Secret。
   const workspaces = new Workspaces({ dir: resolveDefaultWorkspace(), logger });
 
@@ -186,6 +189,7 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
       bindings,
       owners,
       listing,
+      sent: sentMessages,
       controller: () => controller,
       workspaceId: () => workspaces.defaultId,
       models: () => llmCatalog,
@@ -450,6 +454,7 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
       getStack: () => stack,
       owners,
       docs: documents,
+      sent: sentMessages,
       logger,
       permissions,
     });
@@ -462,6 +467,8 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
     await owners.get();
     // 文档登记表同理：删除守卫要能在第一轮工具调用前回答。
     await documents.load();
+    // 撤回登记表同理：撤回守卫与「最近发出」列表要能立刻应答。
+    await sentMessages.load();
   } catch (error) {
     logger.error?.('初始化状态目录失败', error instanceof Error ? error.message : String(error));
   }
