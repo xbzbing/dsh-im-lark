@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { SentMessageStore } from '../../src/host/state/sent.ts';
@@ -41,11 +43,33 @@ test('登记表：有界 300 条，重启后还能读到', async () => {
   });
 });
 
-test('登记表：文件缺失或内容坏掉时按空表处理', async () => {
+test('登记表：文件缺失时按空表处理', async () => {
   await withTempDir(async (dir) => {
     const store = new SentMessageStore({ dataDir: dir.path });
     assert.deepEqual(await store.load(), []);
     assert.equal(await store.has('om_x'), false);
     assert.deepEqual(await store.list(5), []);
+  });
+});
+
+test('登记表：损坏的 JSON 按空表处理，不抛错', async () => {
+  await withTempDir(async (dir) => {
+    await writeFile(join(dir.path, 'sent-messages.json'), '{ 这不是 json');
+    const store = new SentMessageStore({ dataDir: dir.path });
+    assert.deepEqual(await store.load(), []);
+    // 之后的写入照常工作。
+    await store.record(record('om_after', 1));
+    assert.equal(await store.has('om_after'), true);
+  });
+});
+
+test('登记表：写入在途时 has/list 读到的是写入后的状态', async () => {
+  await withTempDir(async (dir) => {
+    const store = new SentMessageStore({ dataDir: dir.path });
+    // 模拟出站 fire-and-forget：record 不 await，立刻查表也要能看到。
+    const pending = store.record(record('om_hot', 7));
+    assert.equal(await store.has('om_hot'), true);
+    await pending;
+    assert.deepEqual((await store.list(1)).map((item) => item.messageId), ['om_hot']);
   });
 });

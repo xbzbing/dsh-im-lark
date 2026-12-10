@@ -19,7 +19,7 @@ export interface SentMessageRecord {
   messageId: string;
   chatId: string;
   kind: 'card' | 'image' | 'file';
-  /** 卡片标题或文件名（列表展示用；纯内容卡是正文首行，不存全文）。 */
+  /** 卡片标题或文件名（列表展示用；无标题的纯内容卡记「回答」，不存正文）。 */
   label: string;
   deliveryId: string;
   sentAt: number;
@@ -91,11 +91,14 @@ export class SentMessageStore {
   }
 
   async has(messageId: string): Promise<boolean> {
+    // 进同一串行域：record 是 fire-and-forget，发送刚返回就撤回时不能读到写入前的快照。
+    await this.#queue;
     return (await this.load()).some((item) => item.messageId === messageId);
   }
 
   /** 最近发出的若干条（登记顺序即最新在前）。 */
   async list(limit = 10): Promise<SentMessageRecord[]> {
+    await this.#queue;
     return (await this.load()).slice(0, Math.max(0, limit));
   }
 

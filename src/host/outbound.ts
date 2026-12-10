@@ -213,7 +213,8 @@ export class OutboundChannel {
     for (const segment of input.card === undefined ? splitMarkdown(input.text, this.#maxText) : []) {
       // 字符没超但字节超了（表情、多字节字符多）：继续对半切，直到装得下。
       for (const piece of shrinkToCardLimit(segment, render)) {
-        parts.push({ kind: 'card', label: '回答', payload: cardContent(render(piece)) });
+        // label 兼作撤回列表的区分度：有标题用标题，纯内容卡退回「回答」，不存正文。
+        parts.push({ kind: 'card', label: input.title ?? '回答', payload: cardContent(render(piece)) });
       }
     }
 

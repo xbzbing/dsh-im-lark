@@ -362,13 +362,14 @@ test('登记回调：每条真正发出的消息回调一次，回调抛错不�
     onSent: (record) => records.push(record),
   });
 
-  const receipt = await channel.deliver({ deliveryId: 'dlv_sent', text: '第一段。'.repeat(30) });
+  const receipt = await channel.deliver({ deliveryId: 'dlv_sent', text: '第一段。'.repeat(30), title: '周报' });
   assert.equal(receipt.errorCode, undefined);
   assert.ok(receipt.messagesSent >= 2);
   assert.deepEqual(records.map((item) => item.messageId), receipt.messageIds, '登记顺序与回执一致');
   for (const record of records) {
     assert.equal(record.chatId, 'oc_1');
     assert.equal(record.kind, 'card');
+    assert.equal(record.label, '周报', '卡片 label 用标题，给撤回列表做区分度');
     assert.equal(record.deliveryId, 'dlv_sent');
     assert.ok(record.sentAt > 0);
   }
