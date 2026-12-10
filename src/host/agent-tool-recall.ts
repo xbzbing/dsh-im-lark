@@ -14,7 +14,7 @@ export function recallMessageTool(deps: AgentToolDeps): AgentToolDefinition {
   return {
     name: 'lark_recall_message',
     description:
-      '撤回机器人已发到飞书的消息（文本卡片、图片、文件都可以）。不传 messageId 时只列出最近发出的消息、不执行撤回；传 messageId 时撤回那一条。只能撤回本插件登记表里的消息，且需在平台撤回时限内（默认 24 小时，以企业管理员配置为准）。',
+      '撤回机器人已发到飞书的消息（文本卡片、图片、文件都可以）。不传 messageId 时只列出最近发出的消息、不执行撤回；传 messageId 时撤回那一条。只能撤回本插件登记表里、由本插件进程发出的消息（不含 dsh-lark-send 等独立进程），且需在平台撤回时限内（默认 24 小时，以企业管理员配置为准）。',
     parameters: {
       type: 'object',
       properties: {
@@ -41,50 +41,79 @@ export function recallMessageTool(deps: AgentToolDeps): AgentToolDefinition {
     },
     async execute(args) {
       const messageId = optionalString(args, 'messageId');
-      const stack = stackOf(deps);
       if (messageId === undefined) {
+        // 纯本地列表不依赖连接状态：栈没起来也该能看最近发了什么。
         return { ok: true, recent: await deps.sent.list(10) };
       }
       if (!(await deps.sent.has(messageId))) {
         throw new Error('只允许撤回本插件发出的消息（这条不在登记表里）');
       }
+      const stack = stackOf(deps);
       try {
         await stack.api.recallMessage({ messageId });
       } catch (error) {
-        throw new Error(describeRecallError(error));
+        const failure = describeRecallError(error);
+        // 终态失败（超时限/已撤回/无权）重试也没用：清掉登记，别在列表里诱导重试。
+        if (failure.terminal) await forgetQuiet(deps, messageId);
+        throw new Error(failure.message);
       }
-      await deps.sent.forget(messageId);
+      // 平台已撤回成功：登记清理失败只记日志，不能把成功报成失败（重试会撞 230110）。
+      await forgetQuiet(deps, messageId);
       return { ok: true, messageId };
     },
   };
 }
 
-/**
- * 撤回失败 → 可读文案。
- *
- * 平台错误码只在撤回这条路出现，按码给可操作的下一步；其余保留平台原文（只进
- * 模型上下文，不进日志敏感字段）。
- */
-function describeRecallError(error: unknown): string {
-  const failure = toLarkFailure(error);
-  switch (failure.code) {
-    case 230009:
-      return '超过撤回时限（默认 24 小时，以企业管理员配置为准），无法撤回';
-    case 230026:
-      return '机器人没有权限撤回这条消息（只能撤回机器人自己发出的）';
-    case 230027:
-      return '应用缺少撤回权限：需要 im:message:recall（或 im:message）scope，发布版本后生效';
-    case 230011:
-    case 230019:
-    case 230110:
-      return '消息已不存在或已被撤回';
-    default:
-      return failure.message === '' ? '撤回失败' : `撤回失败：${failure.message}`;
+/** 撤回后的登记清理是旁路：失败静默（留在表里只是多条死记录，比误报失败好）。 */
+async function forgetQuiet(deps: AgentToolDeps, messageId: string): Promise<void> {
+  try {
+    await deps.sent.forget(messageId);
+  } catch (error) {
+    deps.logger?.debug?.(
+      '撤回后清理登记失败',
+      error instanceof Error ? error.message : String(error),
+    );
   }
 }
 
-function renderRecallList(recent: ReadonlyArray<Record<string, unknown>>): string {
-  if (recent.length === 0) return '还没有登记的已发消息（只统计本插件接入后发出的消息）。';
+export interface RecallFailure {
+  /** 给模型看的可读文案。 */
+  message: string;
+  /** 重试注定失败的终态（超时限 / 已撤回 / 无权）；缺 scope、网络错误不算。 */
+  terminal: boolean;
+}
+
+/**
+ * 撤回失败 → 可读文案与终态判定。
+ *
+ * 平台错误码只在撤回这条路出现，按码给可操作的下一步；其余保留平台原文（只进
+ * 模型上下文，不进日志敏感字段）。230011/230019 不在撤回接口的官方错误码表里
+ * （docs/protocol/00 §3），不特判、落 default。
+ */
+export function describeRecallError(error: unknown): RecallFailure {
+  const failure = toLarkFailure(error);
+  switch (failure.code) {
+    case 230009:
+      return { message: '超过撤回时限（默认 24 小时，以企业管理员配置为准），无法撤回', terminal: true };
+    case 230026:
+      return { message: '机器人没有权限撤回这条消息（只能撤回机器人自己发出的）', terminal: true };
+    case 230110:
+      return { message: '消息已不存在或已被撤回', terminal: true };
+    case 230027:
+      return {
+        message: '应用缺少撤回权限：需要 im:message:recall / im:message / im:message:send_as_bot 任一 scope，发布版本后生效',
+        terminal: false,
+      };
+    default: {
+      // kind 兜底时 message 就是 kind 本身（如 'other'），没有信息量，别外发。
+      const detail = failure.message === '' || failure.message === failure.kind ? '' : failure.message;
+      return { message: detail === '' ? '撤回失败' : `撤回失败：${detail}`, terminal: false };
+    }
+  }
+}
+
+export function renderRecallList(recent: ReadonlyArray<Record<string, unknown>>): string {
+  if (recent.length === 0) return '还没有登记的已发消息（只统计本插件进程发出的，不含 dsh-lark-send 等独立进程）。';
   const lines = ['最近发出的消息（最新在前；超过撤回时限的撤不回）：'];
   for (const item of recent) {
     const id = typeof item.messageId === 'string' ? item.messageId : '';

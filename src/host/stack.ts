@@ -150,7 +150,7 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
     const sent = options.sent;
     if (sent === undefined) return;
     void sent.record(record).catch((error: unknown) => {
-      logger.debug?.('登记已发消息失败', error instanceof Error ? error.message : String(error));
+      logger.warn?.('登记已发消息失败', error instanceof Error ? error.message : String(error));
     });
   };
 
