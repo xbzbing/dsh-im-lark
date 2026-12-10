@@ -56,9 +56,11 @@ function toolDeps(input: {
         return { verdicts, scanned: known.size, truncated: input.members.truncated };
       },
     },
-    sendGroupMessage: async (message: Captured) => {
-      captured.push(message);
-      return { ok: true, messageIds: ['om_group'], messagesSent: 1 };
+    groupSender: {
+      send: async (message: Captured) => {
+        captured.push(message);
+        return { ok: true, messageIds: ['om_group'], messagesSent: 1 };
+      },
     },
   } as unknown as Partial<LarkStack>;
   return {
@@ -170,18 +172,32 @@ test('群发工具：超过 10 个 mention 拒绝', async () => {
   assert.equal(sent.length, 0);
 });
 
-test('群发工具：正文或标题里手写 <at> 一律拒绝（会绕过成员校验）', async () => {
+test('群发工具：正文手写 <at> 拒绝；代码块与行内代码里的示例放行', async () => {
   const sent: Captured[] = [];
   const tool = sendGroupMessageTool(toolDeps({ members: MEMBERS, sent }));
   await assert.rejects(
     tool.execute({ chatId: 'oc_group', text: '<at id=all></at> 开会了' }, { signal }),
     /不要写 <at> 标签/,
   );
+  // 标题走 plain_text，`<at>` 本来就不会渲染成 @，这里一并挡只是防呆。
   await assert.rejects(
     tool.execute({ chatId: 'oc_group', text: '开会了', title: '<at id=ou_user2></at>' }, { signal }),
     /不要写 <at> 标签/,
   );
   assert.equal(sent.length, 0);
+
+  // 讲解语法时把示例放进代码块 / 行内代码是允许的，不该被误杀。
+  const fenced = await tool.execute(
+    { chatId: 'oc_group', text: '语法是\n```\n<at id=ou_xxx></at>\n```\n要 @ 请用 mentions' },
+    { signal },
+  ) as { ok: boolean };
+  assert.equal(fenced.ok, true);
+  const inline = await tool.execute(
+    { chatId: 'oc_group', text: '写法是 `<at id=all></at>`，别这么用' },
+    { signal },
+  ) as { ok: boolean };
+  assert.equal(inline.ok, true);
+  assert.equal(sent.length, 2);
 });
 
 test('群发工具：名单被截断、扫不到主人时报「无法确认」而不是「主人不在群」', async () => {
@@ -220,7 +236,7 @@ test('群发工具：机器人不在群时把平台错误翻成可操作文案',
         throw Object.assign(new Error('Bot not in chat'), { code: 232011, kind: 'forbidden', retriable: false });
       },
     },
-    sendGroupMessage: async () => ({ ok: true, messageIds: ['om_group'], messagesSent: 1 }),
+    groupSender: { send: async () => ({ ok: true, messageIds: ['om_group'], messagesSent: 1 }) },
   } as unknown as LarkStack;
   const tool = sendGroupMessageTool({
     registry: { register: () => () => {} },

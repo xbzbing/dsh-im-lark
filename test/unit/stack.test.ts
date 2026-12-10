@@ -251,7 +251,7 @@ test('栈：工具发送与核心交付登记进同一份登记表（onSent 接�
       assert.equal(list[1]!.label, '通知', '工具发送的标题进 label');
 
       // 群发走同一条出站链路：必须也进登记表，否则撤销链路会静默失效。
-      const group = await stack.sendGroupMessage({ chatId: 'oc_group', text: '群里的话' });
+      const group = await stack.groupSender.send({ chatId: 'oc_group', text: '群里的话' });
       assert.equal(group.ok, true);
       const afterGroup = await sent.list(10);
       assert.equal(afterGroup.length, 3);

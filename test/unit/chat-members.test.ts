@@ -171,7 +171,8 @@ test('群成员：成员到达展示上限就停并标记截断（不超过 5 �
     client: client(() => {
       calls += 1;
       const users = Array.from({ length: 100 }, (_, index) => ({ member_id: `ou_${calls}_${index}` }));
-      return envelope({ users, bots: [], user_total: 600, bot_total: 0, has_more: true, page_token: `p${calls + 1}` });
+      // 故意不给 user_total：截断只能由「到达页数上限」本身产生。
+      return envelope({ users, bots: [], has_more: true, page_token: `p${calls + 1}` });
     }),
   });
   const result = await api.listMembers({ chatId: 'oc_1' });
