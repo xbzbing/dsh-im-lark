@@ -6,6 +6,7 @@ import type { LarkApi } from '../../src/host/lark/api.ts';
 import { createLarkStack } from '../../src/host/stack.ts';
 import { DirectBindingStore, OwnerStore } from '../../src/host/state/direct.ts';
 import { ListingStore } from '../../src/host/state/listing.ts';
+import { SentMessageStore } from '../../src/host/state/sent.ts';
 import { withTempDir } from './helpers/temp.ts';
 
 /** 只记录表情回应：栈的职责是「什么时候打、打给谁」，其余能力不参与本用例。 */
@@ -187,6 +188,67 @@ test('栈：主动发消息、图片与文件都给主人；没有主人时返�
       const file = await stack.sendOwnerFile({ bytes: new Uint8Array([1, 2]), fileName: 'a.pdf' });
       assert.equal(file.ok, true);
       assert.equal(file.messagesSent, 1);
+    } finally {
+      stack.dispose();
+    }
+  });
+});
+
+test('栈：工具发送与核心交付登记进同一份登记表（onSent 接线）', async () => {
+  await withTempDir(async (dir) => {
+    const reactions: Array<{ messageId: string; emojiType: string }> = [];
+    const config = normalizePluginConfig({});
+    const owners = new OwnerStore({ dataDir: dir.path });
+    const sent = new SentMessageStore({ dataDir: dir.path });
+    // 假 API 的消息 id 递增：两条链路要能区分开。
+    const base = fakeApi(reactions);
+    let sequence = 0;
+    const api: LarkApi = {
+      ...base,
+      async createMessage() {
+        sequence += 1;
+        return { messageId: `om_${sequence}` };
+      },
+      async replyMessage() {
+        sequence += 1;
+        return { messageId: `om_${sequence}` };
+      },
+    };
+    const stack = createLarkStack({
+      app: { appId: 'cli_test', appSecret: 'secret', domain: 'feishu' },
+      config,
+      logger: {},
+      settings: () => defaultSettings(config),
+      bindings: new DirectBindingStore({ dataDir: dir.path }),
+      owners,
+      listing: new ListingStore({ dataDir: dir.path }),
+      controller: () => null,
+      createApi: () => api,
+      sent,
+    });
+    try {
+      await owners.remember('ou_owner', 'oc_1');
+
+      // 工具发送走 stack 的 standaloneOutbound。
+      const message = await stack.sendOwnerMessage({ text: 'hi', title: '通知' });
+      assert.equal(message.ok, true);
+
+      // 核心交付走 bridge 内部的 OutboundChannel：两条链路共用一个 store。
+      const receipt = await stack.bridge.provider.deliver({
+        protocol: 'my-superagent/v1',
+        id: 'dlv_wiring',
+        recipient: 'oc_1',
+        intent: 'result',
+        title: '回答',
+        body: '正文',
+      });
+      assert.equal(receipt.status, 'sent');
+
+      const list = await sent.list(10);
+      assert.equal(list.length, 2, '两条出站链路都登记进同一份表');
+      assert.deepEqual(list.map((item) => item.messageId), ['om_2', 'om_1']);
+      for (const item of list) assert.equal(item.chatId, 'oc_1');
+      assert.equal(list[1]!.label, '通知', '工具发送的标题进 label');
     } finally {
       stack.dispose();
     }

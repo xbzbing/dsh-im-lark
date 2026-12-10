@@ -388,6 +388,27 @@ test('登记回调：每条真正发出的消息回调一次，回调抛错不�
   assert.ok(receipt2.messagesSent >= 2);
 });
 
+test('登记回调：同 deliveryId 重投命中幂等，不重复登记', async () => {
+  const { api } = fakeApi();
+  const records: SentMessageRecord[] = [];
+  const channel = new OutboundChannel({
+    api,
+    chatId: 'oc_1',
+    maxText: 40,
+    onSent: (record) => records.push(record),
+  });
+
+  const first = await channel.deliver({ deliveryId: 'dlv_same', text: '第一段。'.repeat(30) });
+  assert.equal(first.errorCode, undefined);
+  const count = records.length;
+  assert.ok(count >= 2);
+
+  const second = await channel.deliver({ deliveryId: 'dlv_same', text: '第一段。'.repeat(30) });
+  assert.equal(second.reused, true, '同 id 重投走幂等表');
+  assert.deepEqual(second.messageIds, first.messageIds);
+  assert.equal(records.length, count, '重投不重复登记');
+});
+
 test('登记回调：中途失败时已发出的段落已登记、失败的段落不登记', async () => {
   const base = fakeApi();
   let calls = 0;

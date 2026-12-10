@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { createLarkBridge } from '../../src/host/bridge.ts';
 import type { LarkApi } from '../../src/host/lark/api.ts';
 import type { LarkLogger } from '../../src/host/lark/connection.ts';
+import type { SentMessageRecord } from '../../src/host/state/sent.ts';
 import type {
   AcceptResult,
   BridgeHandle,
@@ -46,6 +47,7 @@ function fixture(
     chatFor?: (sender: string) => string | undefined;
     markDone?: (platformMessageId: string) => void;
     logger?: LarkLogger;
+    onSent?: (record: SentMessageRecord) => void;
   } = {},
 ): Fixture {
   const operations: NativeOperation[] = [];
@@ -98,6 +100,7 @@ function fixture(
     ...(options.chatFor === undefined ? {} : { chatFor: options.chatFor }),
     ...(options.markDone === undefined ? {} : { markDone: options.markDone }),
     ...(options.logger === undefined ? {} : { logger: options.logger }),
+    ...(options.onSent === undefined ? {} : { onSent: options.onSent }),
   });
 
   const provider: BridgeProvider = {
@@ -245,6 +248,19 @@ test('桥：交付成功时回执带平台消息 id 与条数', async () => {
   assert.equal(receipt.bridgeMessageId, 'om_1');
   assert.deepEqual(receipt.bridgeMessageIds, ['om_1']);
   assert.equal(receipt.messagesSent, 1);
+});
+
+test('桥：核心交付发出的消息登记给 onSent（撤回登记接线）', async () => {
+  const records: SentMessageRecord[] = [];
+  const { provider } = fixture({ onSent: (record) => records.push(record) });
+  const receipt = await provider.deliver(DELIVERY);
+
+  assert.equal(receipt.status, 'sent');
+  assert.equal(records.length, 1, '一条交付一条登记');
+  assert.equal(records[0]!.messageId, 'om_1');
+  assert.equal(records[0]!.deliveryId, 'dlv_1');
+  assert.equal(records[0]!.kind, 'card');
+  assert.equal(records[0]!.chatId, 'oc_chat');
 });
 
 test('桥：过期交付不产生平台调用', async () => {
