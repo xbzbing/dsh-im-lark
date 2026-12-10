@@ -16,7 +16,8 @@
  * 与 `api.ts` / `docs.ts` 一样，端口只描述插件真正使用的字段。
  */
 
-import { LarkFailure, failureOfCode } from './errors.ts';
+import { unwrapEnvelope, recordOf } from './envelope.ts';
+import { LarkFailure } from './errors.ts';
 
 /** SDK 客户端只用到通用 request；其余按 unknown 收着。 */
 export interface SdkChatMembersClientLike {
@@ -90,44 +91,6 @@ const MAX_CHATS = 200;
 const MAX_MEMBERS = 500;
 /** 准入判定的扫描上限：命中即停；扫满还没见到就报 `unknown`，不当成「不在群」。 */
 const MAX_PROBED_MEMBERS = 2_000;
-const OK = 0;
-
-/**
- * 取响应的业务层。
- *
- * SDK 的 axios 拦截器已经把 `response.data` 剥掉，`Client.request` 实际返回
- * `{ code, msg, data }`；这里同时兼容未剥的 axios 形状（测试或换实例时），
- * 但不允许多剥一层——2026-12-10 真机首次接入时就是多剥一层导致列表恒空。
- */
-function unwrap(raw: unknown, operation: string): Record<string, unknown> {
-  const outer = recordOf(raw);
-  if (outer === null) throw new LarkFailure({ kind: 'other', message: `${operation}: 平台返回空响应` });
-  const envelope = outer.code === undefined ? recordOf(outer.data) : outer;
-  if (envelope === null) throw new LarkFailure({ kind: 'other', message: `${operation}: 平台返回空响应` });
-  // 平台偶尔把 code 写成字符串：统一成数字再判，否则错误码会被静默跳过。
-  const code = envelope.code === undefined ? OK : Number(envelope.code);
-  if (!Number.isFinite(code)) {
-    throw new LarkFailure({ kind: 'other', message: `${operation}: 平台返回了无法识别的错误码` });
-  }
-  if (code !== OK) {
-    throw failureOfCode(code, `${operation}: ${typeof envelope.msg === 'string' ? envelope.msg : '未知错误'}`);
-  }
-  const payload = recordOf(envelope.data);
-  if (payload === null) {
-    // 「平台没给数据」与「我们剥错层」必须分开报；都不该静默成空列表。
-    throw new LarkFailure({ kind: 'other', message: `${operation}: 响应缺少 data` });
-  }
-  // 剥完还带着数字 code，说明这是信封套信封（层数不对）：宁可报错，也不要静默成空列表。
-  if (typeof payload.code === 'number') {
-    throw new LarkFailure({ kind: 'other', message: `${operation}: 响应层数不对（data 里还有 code）` });
-  }
-  return payload;
-}
-
-function recordOf(value: unknown): Record<string, unknown> | null {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
-  return value as Record<string, unknown>;
-}
 
 function textOf(value: unknown): string {
   return typeof value === 'string' ? value : '';
@@ -195,7 +158,7 @@ async function scanMembers(
 
   for (let page = 0; page < Math.ceil(options.limit / PAGE_SIZE); page += 1) {
     more = false;
-    const data = unwrap(await client.request({
+    const data = unwrapEnvelope(await client.request({
       method: 'GET',
       url: `/open-apis/im/v1/chats/${encodeURIComponent(chatId)}/members/list`,
       params: {
@@ -302,7 +265,7 @@ export function createSdkLarkChatMembersApi(options: {
 
       for (let page = 0; page < Math.ceil(MAX_CHATS / PAGE_SIZE); page += 1) {
         more = false;
-        const data = unwrap(await client.request({
+        const data = unwrapEnvelope(await client.request({
           method: 'GET',
           url: '/open-apis/im/v1/chats',
           params: {

@@ -9,7 +9,8 @@
  * 不把 `@larksuiteoapi/node-sdk` 泄漏到 `lark/` 之外。
  */
 
-import { LarkFailure, failureOfCode } from './errors.ts';
+import { unwrapEnvelope } from './envelope.ts';
+import { LarkFailure } from './errors.ts';
 
 /** SDK 的应用客户端只用到这一个动作。 */
 export interface SdkAppInfoClientLike {
@@ -45,26 +46,6 @@ export interface LarkAppInfoApi {
   getScopes(input?: { lang?: 'zh_cn' | 'en_us' | 'ja_jp' }): Promise<LarkAppScopes>;
 }
 
-interface RawEnvelope {
-  code?: number;
-  msg?: string;
-  data?: unknown;
-}
-
-function unwrap(raw: unknown): Record<string, unknown> {
-  if (raw === null || raw === undefined) {
-    throw new LarkFailure({ kind: 'other', message: '获取应用信息: 平台返回空响应' });
-  }
-  const value = raw as RawEnvelope;
-  if (typeof value.code === 'number' && value.code !== 0) {
-    throw failureOfCode(value.code, `获取应用信息: ${value.msg ?? '未知错误'}`);
-  }
-  if (value.data !== null && typeof value.data === 'object') {
-    return value.data as Record<string, unknown>;
-  }
-  return value as Record<string, unknown>;
-}
-
 function objectOf(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -75,11 +56,12 @@ export function createSdkLarkAppInfoApi(input: { client: SdkAppInfoClientLike })
   const { client } = input;
   return {
     async getScopes({ lang = 'zh_cn' } = {}) {
-      const data = unwrap(
+      const data = unwrapEnvelope(
         await client.application.v6.application.get({
           path: { app_id: 'me' },
           params: { lang },
         }),
+        '获取应用信息',
       );
       const app = objectOf(data.app);
       if (app === undefined) {
