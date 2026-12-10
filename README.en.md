@@ -115,7 +115,7 @@ Static config lives in the profile patch; restart to apply:
     longTaskReminders: true # standalone: send a completion reminder when a turn exceeds the threshold
     longTaskMinutes: 30     # long-task threshold (1–1440 minutes)
     failureReminders: true  # standalone: report a failed or externally aborted turn immediately
-    agentTools: true        # register model tools (send messages/images/files, read/write cloud docs)
+    agentTools: true        # register model tools (send messages/images/files, recall, read/write cloud docs)
     docBaseUrl: ''          # prefix for generated doc links, e.g. https://x.feishu.cn; empty falls back to the file list
     docFolderToken: ''      # app folder for new documents; empty uses the app root
 ```
@@ -124,13 +124,14 @@ Items editable in the panel are written to `$DSH_HOME/.dsh-im-lark/config.json` 
 
 ## Model tools
 
-Five cloud-document tools plus three send tools are available to agents in both Web and IM sessions (registration depends on the app scopes; see the permission notes below):
+Five cloud-document tools, three send tools and one recall tool are available to agents in both Web and IM sessions (registration depends on the app scopes; see the permission notes below):
 
 | Tool | Effect |
 | --- | --- |
 | `lark_send_message` | Render Markdown as a Feishu card and send it to the owner's DM, with an optional title |
 | `lark_send_image` | Send a local image to the owner's DM (png/jpg/jpeg/webp/gif, ≤10 MB) |
 | `lark_send_file` | Send a local file to the owner's DM (≤30 MB, type inferred from the extension) |
+| `lark_recall_message` | Recall messages the bot sent to Feishu (cards, images, files); without `messageId` it only lists recent ones (up to 10); only messages from this plugin process recorded in `sent-messages.json` are accepted, and the recall window is set by the administrator (24 hours by default) |
 | `lark_doc_read` | Read an authorized cloud document's title and plain text by document link or token (including new-generation online documents in a knowledge base); `include_blocks` also returns blocks and `block_id`s |
 | `lark_doc_create` | Create a Feishu / Lark cloud document with Markdown, then try to add the owner as a collaborator |
 | `lark_doc_append` | Append Markdown to an existing cloud document |
@@ -157,9 +158,10 @@ and expands to the enabled tools plus only **chat and cloud-document** scopes (g
 "Cloud documents"). Use "Refresh permissions" after changing scopes to re-read immediately. Other scope
 categories are not shown in this card.
 
-> All eight tools are registered and unit-tested. On 2026-12-02 the Markdown card, image and file send
+> All nine tools are registered and unit-tested. On 2026-12-02 the Markdown card, image and file send
 > paths were verified against a real tenant; create, read, append, update-block and delete were verified
-> on a scratch document, which was then cleaned up. If reading permissions fails, the full tool set is
+> on a scratch document, which was then cleaned up. On 2026-12-10 an image was sent and then recalled,
+> with the API confirming the message was deleted. If reading permissions fails, the full tool set is
 > still used as a fallback.
 
 ### Natural-language examples

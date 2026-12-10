@@ -128,7 +128,7 @@ dsh plugin --profile web add file:/绝对路径/dsh-im-lark
     longTaskReminders: true # 独立模式：回合耗时超过阈值时发完成提醒
     longTaskMinutes: 30     # 长任务阈值（1–1440 分钟）
     failureReminders: true  # 独立模式：回合失败或被外部中止时立刻提醒
-    agentTools: true        # 注册模型工具（发消息/图片/文件、读写云文档）
+    agentTools: true        # 注册模型工具（发消息/图片/文件、撤回、读写云文档）
     docBaseUrl: ''          # 生成文档链接的前缀，如 https://x.feishu.cn；留空则查文件列表
     docFolderToken: ''      # 新建文档放进哪个应用文件夹；留空用应用根目录
 ```
@@ -137,13 +137,14 @@ dsh plugin --profile web add file:/绝对路径/dsh-im-lark
 
 ## 模型工具
 
-五个云文档工具 + 三个发送工具，Web 会话与 IM 会话里的 agent 都能直接调用（是否注册取决于应用 scope，见下方权限说明）：
+五个云文档工具 + 三个发送工具 + 一个撤回工具，Web 会话与 IM 会话里的 agent 都能直接调用（是否注册取决于应用 scope，见下方权限说明）：
 
 | 工具 | 作用 |
 | --- | --- |
 | `lark_send_message` | 把一段 Markdown 渲染成飞书卡片发到主人私聊，可带卡片标题 |
 | `lark_send_image` | 把本机一张图片发到主人私聊（png/jpg/jpeg/webp/gif，≤10 MB） |
 | `lark_send_file` | 把本机一个文件发到主人私聊（≤30 MB，类型按扩展名推断） |
+| `lark_recall_message` | 撤回机器人已发到飞书的消息（卡片、图片、文件）；不传 `messageId` 时只列出最近发出（最多 10 条）；只认 `sent-messages.json` 登记的本插件进程消息，撤回时限以企业管理员配置为准（默认 24 小时） |
 | `lark_doc_read` | 按文档链接或 token 读已授权云文档的标题与纯文本（含知识库中的新版在线文档）；`include_blocks` 时附带块列表与 `block_id` |
 | `lark_doc_create` | 新建飞书云文档并写入 Markdown，然后尝试把主人加为协作者 |
 | `lark_doc_append` | 向已有云文档末尾追加 Markdown |
@@ -167,9 +168,9 @@ scope，user-only 的不算已授权）；读取失败时保留全量
 相关的 scope（按「聊天」「云文档」分组），以及已启用的工具；改完权限后可以点「刷新权限」立即重读。
 其他类别的 scope 不在这张卡片里展示。
 
-> 这八个工具已注册并有单元测试覆盖。2026-12-02 已在真实租户验收：Markdown 卡片、图片、文件三条
-> 发送链路成功；文档的建、读、追加、改块、删除五条链路成功，测试文档已清理。权限读取失败时仍按
-> 全量工具兜底。
+> 这九个工具已注册并有单元测试覆盖。2026-12-02 已在真实租户验收：Markdown 卡片、图片、文件三条
+> 发送链路成功；文档的建、读、追加、改块、删除五条链路成功，测试文档已清理。2026-12-10 补验
+> 图片发送后撤回，接口复核消息已删除。权限读取失败时仍按全量工具兜底。
 
 ### 自然语言操作示例
 
