@@ -145,7 +145,8 @@ only group-send entry: it only sends to groups where the owner is also a member,
 sending, and rejects a missing owner or non-member mentions. `mentions` takes member `open_id`s and prefixes
 the body with @ tags — other bots can be mentioned, but whether they respond depends on their own setup.
 `lark_send_message` and group send use cards rather than plain text, so headings, lists, code blocks, quotes
-and tables render as Markdown; images and files are uploaded before sending.
+and tables render as Markdown. Images and files are uploaded before sending by `lark_send_image` /
+`lark_send_file`.
 
 Here, "cloud documents" refers only to Feishu / Lark's **new-generation online documents**. In the API, `docx` is their type identifier, **not a Word `.docx` file**; this plugin does not provide Word file import or export. Document links can use `/docx/`, or `/wiki/` when pointing to a new-generation online document.
 

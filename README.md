@@ -157,7 +157,7 @@ dsh plugin --profile web add file:/绝对路径/dsh-im-lark
 只允许发到主人也在的群，发送前现查成员，非群成员或主人不在群都会拒绝；`mentions` 传群成员
 的 `open_id` 会在正文前 @ 对方——可以 @ 其他机器人，但对方是否响应取决于它自己的配置。
 `lark_send_message` 与群发都走卡片而不是纯文本，因此标题、列表、代码块、引用和表格能按 Markdown
-渲染；图片与文件先上传再发送。
+渲染。图片与文件由 `lark_send_image` / `lark_send_file` 先上传再发送。
 
 这里的云文档只指飞书 / Lark 的**新版在线文档**。API 中的 `docx` 是它的类型标识，**不是 Word `.docx` 文件**；本插件不提供 Word 文件导入导出。文档链接支持 `/docx/`，以及指向新版在线文档的 `/wiki/` 链接。
 
