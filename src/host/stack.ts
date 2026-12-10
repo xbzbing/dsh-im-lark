@@ -23,7 +23,7 @@ import type { LarkLogger } from './lark/connection.ts';
 import { createSdkClient } from './lark/sdk.ts';
 import type { LarkCredentials } from './lark/types.ts';
 import { OutboundChannel } from './outbound.ts';
-import type { OutboundFile, OutboundImage } from './outbound.ts';
+import type { OutboundFile, OutboundImage, OutboundReceipt } from './outbound.ts';
 import type { BridgeHealth, OwnerMessageDraft } from './protocol.ts';
 import { addReaction, REACTION_DONE } from './reactions.ts';
 import { SeenStore } from './state/seen.ts';
@@ -87,7 +87,8 @@ export interface LarkStackOptions {
   now?: () => number;
 }
 
-export interface OwnerSendResult {
+/** 一次出站的结果：主人私聊与群发共用（不再叫 Owner*，群发不是发给主人）。 */
+export interface SendResult {
   ok: boolean;
   messageIds: string[];
   messagesSent: number;
@@ -107,13 +108,18 @@ export interface LarkStack {
   /** 主动给主人发一条纯文本（提醒用）；没有主人或发送失败时返回 false。 */
   notify(text: string): Promise<boolean>;
   /** 给主人发一段 Markdown（工具用）；失败时带可读原因。 */
-  sendOwnerMessage(input: { text: string; title?: string }): Promise<OwnerSendResult>;
+  sendOwnerMessage(input: { text: string; title?: string }): Promise<SendResult>;
   /** 给主人发一张图片（工具用）。 */
-  sendOwnerImage(input: { bytes: Uint8Array; fileName: string }): Promise<OwnerSendResult>;
+  sendOwnerImage(input: { bytes: Uint8Array; fileName: string }): Promise<SendResult>;
   /** 给主人发一个本机文件（工具用）。 */
-  sendOwnerFile(input: { bytes: Uint8Array; fileName: string }): Promise<OwnerSendResult>;
-  /** 给指定群发一张 Markdown 卡片（工具用；调用方负责校验主人与群成员边界）。 */
-  sendGroupMessage(input: { chatId: string; text: string; title?: string }): Promise<OwnerSendResult>;
+  sendOwnerFile(input: { bytes: Uint8Array; fileName: string }): Promise<SendResult>;
+  /**
+   * 给**已校验过**的群发一张 Markdown 卡片（只给工具层用）。
+   *
+   * 准入（机器人在群、主人在群、@ 对象是成员）由 `lark_send_group_message` 在调用前
+   * 完成；这里不做二次校验，别在别处绕过它直接调。
+   */
+  sendGroupMessage(input: { chatId: string; text: string; title?: string }): Promise<SendResult>;
   /** 主动给主人发一张可作答的卡片；没有主人或发送失败时返回 null。 */
   sendCard(card: Card): Promise<string | null>;
   /** 把已发出的卡片改成终态；失败由调用方决定吞掉还是记日志。 */
@@ -224,12 +230,20 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
   };
 
   let sequence = 0;
+  /** `receipt` → 工具可见结果；主人私聊与群发共用，避免两份逐字重复的映射。 */
+  const toSendResult = (receipt: OutboundReceipt): SendResult => ({
+    ok: receipt.errorCode === undefined,
+    messageIds: receipt.messageIds,
+    messagesSent: receipt.messagesSent,
+    ...(receipt.error === undefined ? {} : { error: receipt.error }),
+  });
+
   const sendOwner = async (input: {
     text?: string;
     title?: string;
     images?: readonly OutboundImage[];
     files?: readonly OutboundFile[];
-  }): Promise<OwnerSendResult> => {
+  }): Promise<SendResult> => {
     const owner = options.owners.peek();
     if (owner === null || owner.chatId === '') {
       return { ok: false, messageIds: [], messagesSent: 0, error: '还没有主人：先在飞书里私聊机器人。' };
@@ -242,12 +256,7 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
       ...(input.images === undefined ? {} : { images: input.images }),
       ...(input.files === undefined ? {} : { files: input.files }),
     });
-    return {
-      ok: receipt.errorCode === undefined,
-      messageIds: receipt.messageIds,
-      messagesSent: receipt.messagesSent,
-      ...(receipt.error === undefined ? {} : { error: receipt.error }),
-    };
+    return toSendResult(receipt);
   };
   const notify = async (text: string): Promise<boolean> => (await sendOwner({ text })).ok;
 
@@ -255,19 +264,14 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
     chatId: string;
     text: string;
     title?: string;
-  }): Promise<OwnerSendResult> => {
+  }): Promise<SendResult> => {
     const receipt = await standaloneOutbound.deliver({
       deliveryId: `group-${now()}-${(sequence += 1)}`,
       chatId: input.chatId,
       text: input.text,
       ...(input.title === undefined ? {} : { title: input.title }),
     });
-    return {
-      ok: receipt.errorCode === undefined,
-      messageIds: receipt.messageIds,
-      messagesSent: receipt.messagesSent,
-      ...(receipt.error === undefined ? {} : { error: receipt.error }),
-    };
+    return toSendResult(receipt);
   };
 
   let cardSequence = 0;

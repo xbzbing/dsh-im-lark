@@ -7,11 +7,13 @@
 
 import type { AgentToolDefinition, AgentToolDeps } from './agent-tools.ts';
 import { objectSchema, optionalString, requireString, stackOf } from './agent-tool-helpers.ts';
-import type { LarkChatMember, LarkChatMemberList, LarkChatSummary } from './lark/chat-members.ts';
+import type { LarkChatMember, LarkChatMemberList, LarkChatSummary, LarkMembershipProbe } from './lark/chat-members.ts';
 import { toLarkFailure } from './lark/errors.ts';
 
 /** 单次发送最多 @ 的人数：再多就是刷屏，也会撑大卡片。 */
 const MAX_MENTIONS = 10;
+/** 展示用：成员名单最多渲染这么多行，完整数据仍在返回值里。 */
+const MAX_RENDERED_MEMBERS = 30;
 const OPEN_ID = /^ou_[A-Za-z0-9_-]+$/;
 
 export function chatMembersTool(deps: AgentToolDeps): AgentToolDefinition {
@@ -75,12 +77,12 @@ export function sendGroupMessageTool(deps: AgentToolDeps): AgentToolDefinition {
   return {
     name: 'lark_send_group_message',
     description:
-      '把一段 Markdown 渲染成飞书卡片发到指定群。边界：机器人必须在该群，且主人也必须在该群；不能发给主人不在的群。mentions 传群成员的 open_id（可先用 lark_chat_members 查），会在正文前 @ 这些人，可 @ 其他机器人——但对方是否响应取决于它自己的配置。',
+      '把一段 Markdown 渲染成飞书卡片发到指定群。边界：机器人必须在该群，且主人也必须在该群；不能发给主人不在的群。mentions 传群成员的 open_id（可先用 lark_chat_members 查），会在正文前 @ 这些人，可 @ 其他机器人——但对方是否响应取决于它自己的配置。正文里禁止手写 <at> 标签（@ 只能用 mentions）；成员超过 2000 人的群可能无法确认成员身份。',
     parameters: {
       type: 'object',
       properties: {
         chatId: { type: 'string', description: '群 ID（oc_ 开头，来自 lark_chat_members）' },
-        text: { type: 'string', description: '卡片正文，支持 Markdown' },
+        text: { type: 'string', description: '卡片正文，支持 Markdown；不要写 <at> 标签，@ 成员请用 mentions' },
         title: { type: 'string', description: '可选卡片标题' },
         mentions: {
           type: 'array',
@@ -115,21 +117,37 @@ export function sendGroupMessageTool(deps: AgentToolDeps): AgentToolDefinition {
       if (owner === null || owner.openId === '') {
         throw new Error('还没有主人：先在飞书里私聊机器人。');
       }
+      // 手写 `<at>` 会绕过 mentions 的成员校验（包括 @所有人），一律拒绝。
+      assertNoInlineMentions(text, '正文');
+      if (title !== undefined) assertNoInlineMentions(title, '标题');
       const stack = stackOf(deps);
 
-      let members: LarkChatMemberList;
+      let probe: LarkMembershipProbe;
       try {
-        members = await stack.chatMembers.listMembers({ chatId });
+        probe = await stack.chatMembers.probeMembership({
+          chatId,
+          openIds: [owner.openId, ...mentions],
+        });
       } catch (error) {
         throw new Error(describeChatError(error, '读取群成员'));
       }
-      if (!members.users.some((member) => member.openId === owner.openId)) {
+
+      // 只有「确认不在群」才允许用断言语气；扫不完就说扫不完。
+      const ownerVerdict = probe.verdicts.get(owner.openId) ?? 'unknown';
+      if (ownerVerdict === 'out') {
         throw new Error('只能发到主人也在的群：这个群里没有主人，已拒绝发送。');
       }
-      const known = new Set([...members.users, ...members.bots].map((member) => member.openId));
-      const unknown = mentions.filter((id) => !known.has(id));
-      if (unknown.length > 0) {
-        throw new Error(`mentions 里有非群成员：${unknown.join('、')}；先用 lark_chat_members 查群成员 open_id。`);
+      if (ownerVerdict === 'unknown') {
+        throw new Error(`群成员太多（已扫描 ${probe.scanned} 人仍未扫完），无法确认主人在不在群里，已拒绝发送。`);
+      }
+
+      const absent = mentions.filter((id) => probe.verdicts.get(id) === 'out');
+      if (absent.length > 0) {
+        throw new Error(`mentions 里有非群成员：${absent.join('、')}；先用 lark_chat_members 查群成员 open_id。`);
+      }
+      const unverified = mentions.filter((id) => probe.verdicts.get(id) !== 'in');
+      if (unverified.length > 0) {
+        throw new Error(`无法确认这些 open_id 是不是群成员（已扫描 ${probe.scanned} 人仍未扫完）：${unverified.join('、')}`);
       }
 
       const body = mentions.length === 0
@@ -180,6 +198,13 @@ function parseMentions(args: unknown): string[] {
   return unique;
 }
 
+/** `@` 只能走 mentions：正文/标题里手写 `<at>` 会绕过「必须是群成员」的校验。 */
+function assertNoInlineMentions(value: string, where: string): void {
+  if (/<\s*at\b/i.test(value)) {
+    throw new Error(`${where}里不要写 <at> 标签：@ 成员请用 mentions，手写标签会绕过成员校验；只是讲解语法的话请放进反引号或改写。`);
+  }
+}
+
 function renderChats(chats: readonly LarkChatSummary[]): string {
   if (chats.length === 0) return '机器人还没有加入任何群。';
   const lines = ['机器人所在的群：'];
@@ -195,17 +220,22 @@ function renderChats(chats: readonly LarkChatSummary[]): string {
 
 function renderMembers(result: Pick<LarkChatMemberList, 'chatId' | 'users' | 'bots' | 'truncated'>): string {
   const lines = [`群 ${result.chatId} 的成员：`];
-  for (const user of result.users) lines.push(`- 用户 ${user.name} ${user.openId}`);
-  for (const bot of result.bots) {
-    lines.push(`- 机器人 ${bot.name} ${bot.openId}${bot.appId === undefined ? '' : `（${bot.appId}）`}`);
+  const rows = [
+    ...result.users.map((user) => `- 用户 ${user.name} ${user.openId}`),
+    ...result.bots.map((bot) => `- 机器人 ${bot.name} ${bot.openId}${bot.appId === undefined ? '' : `（${bot.appId}）`}`),
+  ];
+  lines.push(...rows.slice(0, MAX_RENDERED_MEMBERS));
+  if (rows.length === 0) {
+    lines.push('- （没有可读取的成员）');
+  } else if (rows.length > MAX_RENDERED_MEMBERS) {
+    lines.push(`（共 ${rows.length} 个，只列前 ${MAX_RENDERED_MEMBERS} 个；完整名单在返回值的 users / bots 里）`);
   }
-  if (result.users.length + result.bots.length === 0) lines.push('- （没有可读取的成员）');
   if (result.truncated) lines.push('（成员过多，列表已截断）');
   return lines.join('\n');
 }
 
 /** 群接口错误 → 可操作文案；不把堆栈与 App Secret 带出去。 */
-export function describeChatError(error: unknown, action: string): string {
+function describeChatError(error: unknown, action: string): string {
   const failure = toLarkFailure(error);
   switch (failure.code) {
     case 232011:
@@ -215,7 +245,7 @@ export function describeChatError(error: unknown, action: string): string {
       return '这是外部群，应用未开启对外共享能力，无法读取群信息';
     case 99991672:
     case 99991679:
-      return '应用缺少群相关权限：需要 im:chat.members:read 或 im:chat:readonly，并在开发者后台发布版本';
+      return '应用缺少群相关权限：需要任一 im:chat:readonly / im:chat / im:chat.members:read / im:chat.group_info:readonly，并在开发者后台发布版本';
     case 230027:
       return '应用缺少发送权限：需要 im:message:send_as_bot';
     default: {
