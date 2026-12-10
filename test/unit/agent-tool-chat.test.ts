@@ -42,6 +42,19 @@ function toolDeps(input: {
         assert.equal(chatId, input.members.chatId);
         return input.members;
       },
+      // 准入判定：按 members 的 users/bots 回答在 / 不在；名单被截断时没扫到的算「无法确认」。
+      probeMembership: async ({ chatId, openIds }: { chatId: string; openIds: readonly string[] }) => {
+        if (input.members === undefined) throw new Error('unexpected probeMembership');
+        assert.equal(chatId, input.members.chatId);
+        const known = new Set(
+          [...input.members.users, ...input.members.bots].map((member) => member.openId),
+        );
+        const verdicts = new Map<string, 'in' | 'out' | 'unknown'>();
+        for (const openId of openIds) {
+          verdicts.set(openId, known.has(openId) ? 'in' : (input.members.truncated ? 'unknown' : 'out'));
+        }
+        return { verdicts, scanned: known.size, truncated: input.members.truncated };
+      },
     },
     sendGroupMessage: async (message: Captured) => {
       captured.push(message);
@@ -143,5 +156,82 @@ test('群发工具：没有主人时拒绝', async () => {
   await assert.rejects(
     tool.execute({ chatId: 'oc_group', text: '你好' }, { signal }),
     /还没有主人/,
+  );
+});
+
+test('群发工具：超过 10 个 mention 拒绝', async () => {
+  const sent: Captured[] = [];
+  const tool = sendGroupMessageTool(toolDeps({ members: MEMBERS, sent }));
+  const many = Array.from({ length: 11 }, (_, index) => `ou_user${index}`);
+  await assert.rejects(
+    tool.execute({ chatId: 'oc_group', text: '你好', mentions: many }, { signal }),
+    /最多 @ 10 人/,
+  );
+  assert.equal(sent.length, 0);
+});
+
+test('群发工具：正文或标题里手写 <at> 一律拒绝（会绕过成员校验）', async () => {
+  const sent: Captured[] = [];
+  const tool = sendGroupMessageTool(toolDeps({ members: MEMBERS, sent }));
+  await assert.rejects(
+    tool.execute({ chatId: 'oc_group', text: '<at id=all></at> 开会了' }, { signal }),
+    /不要写 <at> 标签/,
+  );
+  await assert.rejects(
+    tool.execute({ chatId: 'oc_group', text: '开会了', title: '<at id=ou_user2></at>' }, { signal }),
+    /不要写 <at> 标签/,
+  );
+  assert.equal(sent.length, 0);
+});
+
+test('群发工具：名单被截断、扫不到主人时报「无法确认」而不是「主人不在群」', async () => {
+  const sent: Captured[] = [];
+  const members: LarkChatMemberList = {
+    ...MEMBERS,
+    users: [{ openId: 'ou_user2', name: '同事', kind: 'user' }],
+    botTotal: 0,
+    truncated: true,
+  };
+  const tool = sendGroupMessageTool(toolDeps({ members, sent }));
+  await assert.rejects(
+    tool.execute({ chatId: 'oc_group', text: '你好' }, { signal }),
+    /无法确认主人在不在群里/,
+  );
+  assert.equal(sent.length, 0);
+});
+
+test('群发工具：名单被截断、@ 对象没扫到时报「无法确认」而不是「非群成员」', async () => {
+  const sent: Captured[] = [];
+  const members: LarkChatMemberList = { ...MEMBERS, truncated: true };
+  const tool = sendGroupMessageTool(toolDeps({ members, sent }));
+  await assert.rejects(
+    tool.execute({ chatId: 'oc_group', text: '你好', mentions: ['ou_far_away'] }, { signal }),
+    /无法确认这些 open_id 是不是群成员/,
+  );
+  assert.equal(sent.length, 0);
+});
+
+test('群发工具：机器人不在群时把平台错误翻成可操作文案', async () => {
+  const stack = {
+    chatMembers: {
+      listChats: async () => ({ chats: [], truncated: false }),
+      listMembers: async () => MEMBERS,
+      probeMembership: async () => {
+        throw Object.assign(new Error('Bot not in chat'), { code: 232011, kind: 'forbidden', retriable: false });
+      },
+    },
+    sendGroupMessage: async () => ({ ok: true, messageIds: ['om_group'], messagesSent: 1 }),
+  } as unknown as LarkStack;
+  const tool = sendGroupMessageTool({
+    registry: { register: () => () => {} },
+    config: normalizePluginConfig({}),
+    getStack: () => stack,
+    owners: { peek: () => OWNER },
+    docs: {} as never,
+    sent: {} as never,
+  });
+  await assert.rejects(
+    tool.execute({ chatId: 'oc_group', text: '你好' }, { signal }),
+    /机器人不在这个群里/,
   );
 });
