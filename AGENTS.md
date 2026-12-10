@@ -31,7 +31,7 @@
 - `cards.ts`：卡片 JSON 构造与 PATCH 节流（题干/选项的文字形态在 `question-text.ts`）
 - `bridge.ts`：`my-superagent/v1` 的 provider / handle 实现（降级文本与回执错误辅助在 `bridge-text.ts`）
 - `media.ts`：媒体类型 → 文件后缀，入站与出站共用
-- `agent-tools.ts` / `agent-tool-sync.ts` / `permissions.ts`：模型工具定义、按应用 scope 注册与重注册
+- `agent-tools.ts` / `agent-tool-recall.ts` / `agent-tool-helpers.ts` / `agent-tool-sync.ts` / `permissions.ts`：模型工具定义（撤回工具在 recall，参数/schema 小工具在 helpers，避免循环 import）、按应用 scope 注册与重注册
 - `docs.ts` / `state/docs.ts`：文档 URL 解析与块操作、可删除文档的登记表
 - `state/sent.ts`：已发消息登记表（撤回边界；出站链路每发一条登记一条，撤回前先查表）
 - `local-file.ts`：本机文件读取，先按大小/类型拦一道
