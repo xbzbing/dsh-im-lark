@@ -15,6 +15,16 @@ name: release
 # 每一步都先看状态，所以中途失败可以直接重跑：已有的 tag 会核对版本号而不是跳过，
 # npm 上已存在的版本、已存在的 Release 都只补剩下那几步。
 #
+# 链路上的**只读探测**（tag / npm / Release 是否存在）与 GitHub Release 步骤的
+# gh 调用经 `scripts/retry-transient.sh` 做有限退避重试（3 次，间隔 2s / 8s）：
+# 2026-12-11 的 v0.2.6 就是被 GitHub 的一次 `504 Gateway Timeout` 打红的，代码与
+# 门禁都没问题，重跑一次就补完了。只重试「看起来是瞬时」的那类失败，404 / 401 /
+# 422 这类确定性错误立刻照原样返回；`gh release create` 还额外兜住「写成功了但
+# 响应丢了」——页面在就继续补正文与附件，不让一次网络事故留下半个 Release。
+#
+# 打 tag 的 `git push` 与 `npm publish` **不**重试：它们不幂等，重复执行会各自留下
+# 半个结果，失败就让下面的状态机在重跑时补——那正是这一段的用处。
+#
 # 两个 job 是有意的：gate 会装开发依赖并执行它们的代码（npm ci 的脚本、tsc、esbuild、
 # 测试），所以它不该拿到能推 tag 或签 OIDC 身份的凭据——那里的供应链一旦被污染，
 # 就能用合法来源证明发布一个包。gate 只读、把 tgz 交给 artifact；release 不跑任何
@@ -59,6 +69,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # 退避重试的库：checkout 里就是入库内容，此刻依赖脚本还没跑过。
+          . scripts/retry-transient.sh
           V=$(node -p "require('./package.json').version")
           # 版本号会决定 tag 名与发布命令，只经 env / 文件传给后续步骤，不拼进脚本里。
           if ! printf '%s' "$V" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
@@ -85,11 +97,13 @@ jobs:
           REMOTE="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           # 已有 tag 时按「tag 指向的提交里的 version」判断，而不是比 SHA：
           # 之后 main 上动了 package.json 但没升版本的提交也要能重跑并补完剩下的步骤。
-          if git ls-remote --exit-code --tags "$REMOTE" "refs/tags/v$V" >/dev/null 2>&1; then
+          # 探测本身也会吃到 5xx：误判成「还没发布」接下来的动作就是重复发布，所以
+          # 这些只读探测也走退避（`--exit-code` 的 2 是「确实没有」，不是瞬时错误）。
+          if retry_transient git ls-remote --exit-code --tags "$REMOTE" "refs/tags/v$V" >/dev/null 2>&1; then
             echo "tag=done" >> "$GITHUB_OUTPUT"
             # 浅克隆没有 tag，只取这一个；显式 refspec 不会建本地 tag，
             # 所以从 FETCH_HEAD 读文件（`:path` 会把 annotated tag 剥到提交）。
-            if TV=$(git fetch --quiet --depth=1 "$REMOTE" "refs/tags/v$V" \
+            if TV=$(retry_transient git fetch --quiet --depth=1 "$REMOTE" "refs/tags/v$V" \
                 && git show FETCH_HEAD:package.json \
                 | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))') \
               && [ -n "$TV" ]; then
@@ -102,8 +116,13 @@ jobs:
               exit 1
             fi
           fi
-          gh release view "v$V" >/dev/null 2>&1 && echo "gh=done" >> "$GITHUB_OUTPUT" || true
-          npm view "dsh-im-lark@$V" version >/dev/null 2>&1 && echo "npm=done" >> "$GITHUB_OUTPUT" || true
+          # 附件也在判定里：页面建好了但 tgz 没挂上不能算完成，否则重跑会静默跳过，
+          # 留下一个只有正文没有包的 Release。整行比较，免得 0.2.6 命中 0.2.60。
+          ASSETS=$(retry_transient gh release view "v$V" --json assets --jq '.assets[].name' 2>/dev/null) || ASSETS=''
+          if printf '%s\n' "$ASSETS" | grep -qx "dsh-im-lark-$V.tgz"; then
+            echo "gh=done" >> "$GITHUB_OUTPUT"
+          fi
+          retry_transient npm view "dsh-im-lark@$V" version >/dev/null 2>&1 && echo "npm=done" >> "$GITHUB_OUTPUT" || true
 
       # 发布正文：正式版来自 docs/releases/v<版本>.md，随发版提交一起入库、一起评审，
       # 缺文件必须在不可逆的 npm publish 之前失败；预发布（stage / rc）不占
@@ -117,6 +136,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          . scripts/retry-transient.sh
           if [ "$PRERELEASE" = "false" ]; then
             FILE="docs/releases/v$V.md"
             if [ ! -f "$FILE" ]; then
@@ -129,7 +149,7 @@ jobs:
           # 对比起点是上一个正式版 tag（跳过带 `-` 的 stage / rc）；浅克隆不能读本地
           # tag，从远端列；没有 tag（首个版本）或列不出来时不写对比链接，不猜。
           REMOTE="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          PREV=$(git ls-remote --tags --refs "$REMOTE" 'v*' 2>/dev/null \
+          PREV=$(retry_transient git ls-remote --tags --refs "$REMOTE" 'v*' 2>/dev/null \
             | sed 's#.*refs/tags/##' | grep -v -- '-' | sort -V | tail -1) || true
           if [ -n "$PREV" ]; then
             LINK="[完整变更记录 ${PREV}...v${V}](https://github.com/${GITHUB_REPOSITORY}/compare/${PREV}...v${V})"
@@ -242,6 +262,32 @@ jobs:
             npm --version
           fi
 
+      # 退避重试的库按**这个提交**的内容取，不走 artifact：gate 会执行 npm ci 的
+      # 安装脚本，工作区对它是可写的，artifact 里的可执行内容不可信；这个 job 拿着
+      # contents: write 与 id-token: write，只该执行入库的、评审过的那份代码。
+      - name: Retry helper
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          HELPER="$RUNNER_TEMP/retry-transient.sh"
+          # 库还没到手，这几行不能调库：同样的 3 次、2s / 8s 退避自己写一遍。
+          for attempt in 1 2 3; do
+            if gh api "repos/${GITHUB_REPOSITORY}/contents/scripts/retry-transient.sh?ref=${GITHUB_SHA}" \
+                --jq .content | base64 --decode > "$HELPER" && [ -s "$HELPER" ]; then
+              break
+            fi
+            if [ "$attempt" -ge 3 ]; then
+              echo "::error::cannot read scripts/retry-transient.sh at ${GITHUB_SHA}" >&2
+              exit 1
+            fi
+            if [ "$attempt" -eq 1 ]; then sleep 2; else sleep 8; fi
+          done
+          # 取回来的东西语法都不对就别往下走。
+          bash -n "$HELPER"
+          echo "retry-transient.sh: $(wc -l < "$HELPER") lines from ${GITHUB_SHA}"
+
       # 门禁已经确认过的事实在这里重新取一遍，所以这个 job 不需要源码：
       # 哪个版本、是不是预发布、发布用哪个频道、还剩哪些步骤。
       - id: state
@@ -252,6 +298,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          # 由 Retry helper 步骤按 GITHUB_SHA 取下来（不带 artifact 里的代码）。
+          . "$RUNNER_TEMP/retry-transient.sh"
           # shellcheck disable=SC1091
           . ./release-state.env
           if ! printf '%s' "$V" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
@@ -263,10 +311,10 @@ jobs:
           echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
           # 与 gate 里的判定同源：两个 job 之间 tag 被建出来或被挪走都在这里兜住
           # （gate → release 的 TOCTOU 窗口）。
-          if git ls-remote --exit-code --tags "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "refs/tags/v$V" >/dev/null 2>&1; then
+          if retry_transient git ls-remote --exit-code --tags "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "refs/tags/v$V" >/dev/null 2>&1; then
             echo "tag=done" >> "$GITHUB_OUTPUT"
             # 没有 checkout，只能走 API 在 tag 的 ref 上读这个文件；读不到就失败，不猜。
-            if TV=$(gh api "repos/${GITHUB_REPOSITORY}/contents/package.json?ref=v$V" --jq .content \
+            if TV=$(retry_transient gh api "repos/${GITHUB_REPOSITORY}/contents/package.json?ref=v$V" --jq .content \
                 | base64 --decode \
                 | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))') \
               && [ -n "$TV" ]; then
@@ -279,8 +327,11 @@ jobs:
               exit 1
             fi
           fi
-          gh release view "v$V" >/dev/null 2>&1 && echo "gh=done" >> "$GITHUB_OUTPUT" || true
-          npm view "dsh-im-lark@$V" version >/dev/null 2>&1 && echo "npm=done" >> "$GITHUB_OUTPUT" || true
+          ASSETS=$(retry_transient gh release view "v$V" --json assets --jq '.assets[].name' 2>/dev/null) || ASSETS=''
+          if printf '%s\n' "$ASSETS" | grep -qx "dsh-im-lark-$V.tgz"; then
+            echo "gh=done" >> "$GITHUB_OUTPUT"
+          fi
+          retry_transient npm view "dsh-im-lark@$V" version >/dev/null 2>&1 && echo "npm=done" >> "$GITHUB_OUTPUT" || true
 
       - name: Tag
         if: steps.state.outputs.tag != 'done'
@@ -327,6 +378,7 @@ jobs:
           PRERELEASE: ${{ steps.state.outputs.prerelease }}
         run: |
           set -euo pipefail
+          . "$RUNNER_TEMP/retry-transient.sh"
           if [ "$PRERELEASE" = "true" ]; then
             CHANNEL_ARGS=(--prerelease)
           else
@@ -335,12 +387,25 @@ jobs:
           # 正文以 artifact 里的 release-notes.md 为准（正式版来入库文件，预发布由 gate 生成）；
           # 重跑时用文件内容覆盖页面，手工改网页会被覆盖。
           # 页面已存在时补传一次附件（--clobber）：上一轮可能建了页面却没挂上 tgz。
-          if gh release view "v$V" >/dev/null 2>&1; then
-            gh release edit "v$V" --title "v$V" --notes-file release-notes.md "${CHANNEL_ARGS[@]}"
-            gh release upload "v$V" "dsh-im-lark-$V.tgz" --clobber
+          fill() {
+            retry_transient gh release edit "v$V" --title "v$V" --notes-file release-notes.md "${CHANNEL_ARGS[@]}"
+            retry_transient gh release upload "v$V" "dsh-im-lark-$V.tgz" --clobber
+          }
+          # 探测也会吃到 5xx；404（页面确实不存在）不是瞬时错误，不会白等 10 秒。
+          exists() { retry_transient gh release view "v$V" >/dev/null 2>&1; }
+          if exists; then
+            fill
+          elif retry_transient gh release create "v$V" "dsh-im-lark-$V.tgz" \
+            --title "v$V" --notes-file release-notes.md --verify-tag "${CHANNEL_ARGS[@]}"; then
+            : # create 一次就把正文与附件带上了，没有第二步
+          elif exists; then
+            # 建页面的请求可能已经落地、只是响应在网关那里丢了（v0.2.6 那次 504 的
+            # 一种可能情形）；页面在就算建成，把正文与附件补上。
+            echo "::warning::release v$V was created but the response was lost — finishing with edit/upload" >&2
+            fill
           else
-            gh release create "v$V" "dsh-im-lark-$V.tgz" \
-              --title "v$V" --notes-file release-notes.md --verify-tag "${CHANNEL_ARGS[@]}"
+            echo "::error::could not create release v$V" >&2
+            exit 1
           fi
 
   # 从非 main 手动触发时不发布任何东西；没有这一段，这一轮会两个 job 都跳过、静默变绿。
