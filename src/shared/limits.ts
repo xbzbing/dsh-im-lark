@@ -36,6 +36,12 @@ export const OWNER_IMAGES_MAX = 9;
 /** 出站图片：单条最多几张（与核心协议一致）。 */
 export const DELIVERY_IMAGES_MAX = 4;
 
+/** 一条工具消息最多内嵌几张本地图片：与核心出站图片上限一致。 */
+export const INLINE_IMAGES_MAX = DELIVERY_IMAGES_MAX;
+
+/** 单条工具消息内嵌图片的合计字节上限：与核心出站媒体预算一致。 */
+export const INLINE_IMAGES_TOTAL_MAX_BYTES = 20 * 1024 * 1024;
+
 /** 下载入站资源的单次超时（毫秒）：事件处理是异步的，但不能无限挂。 */
 export const DOWNLOAD_TIMEOUT_MS = 30_000;
 

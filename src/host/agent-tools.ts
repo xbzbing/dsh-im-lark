@@ -31,6 +31,7 @@ import type { PluginLogger } from './host-context.ts';
 import { denyOptions, objectSchema, optionalBoolean, optionalString, requireString, stackOf } from './agent-tool-helpers.ts';
 import { chatMembersTool, sendGroupMessageTool } from './agent-tool-chat.ts';
 import { recallMessageTool } from './agent-tool-recall.ts';
+import { inlineLocalImages } from './inline-images.ts';
 import { readLocalFile } from './local-file.ts';
 
 export interface AgentToolDefinition {
@@ -96,11 +97,11 @@ export function registerAgentTools(deps: AgentToolDeps): () => void {
 function sendMessageTool(deps: AgentToolDeps): AgentToolDefinition {
   return {
     name: 'lark_send_message',
-    description: '把一段 Markdown 渲染成飞书卡片发到主人私聊，支持标题、列表、代码块、引用和表格。适合通知、汇报和把整理好的结果发到飞书；不能发给别人。',
+    description: '把一段 Markdown 渲染成飞书卡片发到主人私聊，支持标题、列表、代码块、引用和表格。正文里用 `![说明](/本机绝对路径)` 引用的本地图片会先上传再内嵌到同一张卡片；只支持 png/jpg/jpeg/webp/gif、单张不超过 10 MB、一条消息最多 4 张，图片读不到会直接报错而不是静默忽略。适合通知、汇报和把整理好的结果发到飞书；不能发给别人。',
     parameters: {
       type: 'object',
       properties: {
-        text: { type: 'string', description: '消息正文，支持 Markdown' },
+        text: { type: 'string', description: '消息正文，支持 Markdown；本地图片用 `![说明](/本机绝对路径)` 写在希望出现的位置' },
         title: { type: 'string', description: '可选卡片标题' },
       },
       required: ['text'],
@@ -110,22 +111,34 @@ function sendMessageTool(deps: AgentToolDeps): AgentToolDefinition {
       schema: objectSchema({
         ok: { type: 'boolean' },
         messagesSent: { type: 'number' },
+        images: { type: 'number' },
       }, ['ok']),
       render: (_args, value) => {
-        const result = value as { messagesSent?: number };
-        return [{ type: 'text', text: `已发送到飞书（${result.messagesSent ?? 0} 条）。` }];
+        const result = value as { messagesSent?: number; images?: number };
+        const images = result.images ?? 0;
+        const suffix = images > 0 ? `，内嵌 ${images} 张图片` : '';
+        return [{ type: 'text', text: `已发送到飞书（${result.messagesSent ?? 0} 条${suffix}）。` }];
       },
     },
-    async execute(args) {
+    async execute(args, exec) {
       const text = requireString(args, 'text');
       const title = optionalString(args, 'title');
       const stack = stackOf(deps);
+      const inline = await inlineLocalImages(text, {
+        read: (path) => readLocalFile(path, MAX_UPLOAD_IMAGE_BYTES, '图片', exec.signal, denyOptions(deps)),
+        upload: async (bytes, fileName) => (await stack.api.uploadImage({ bytes, fileName })).imageKey,
+      });
       const result = await stack.sendOwnerMessage({
-        text,
+        text: inline.text,
         ...(title === undefined ? {} : { title }),
       });
       if (!result.ok) throw new Error(result.error ?? '发送失败');
-      return { ok: true, messageIds: result.messageIds, messagesSent: result.messagesSent };
+      return {
+        ok: true,
+        messageIds: result.messageIds,
+        messagesSent: result.messagesSent,
+        ...(inline.images === 0 ? {} : { images: inline.images }),
+      };
     },
   };
 }
