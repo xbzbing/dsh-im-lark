@@ -1,6 +1,6 @@
 {
   "name": "dsh-im-lark",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "type": "module",
   "description": "DeepSeek Harness 的飞书 / Lark 会话与云文档工具插件，支持主人私聊收发与已授权云文档操作",
   "license": "MIT",
