@@ -23,6 +23,9 @@ import type { Delivery, DeliveryImage } from './protocol.ts';
 /** 核心的锚点形状：编号允许两位（`[1-9][0-9]?`），别写成单数字。 */
 export const PLACEHOLDER = /\{\{dsh-image:[1-9][0-9]?\}\}/g;
 
+/** 单个锚点的整串形状：核心放宽编号规则时，这里要跟着改。 */
+const ANCHOR = /^\{\{dsh-image:[1-9][0-9]?\}\}$/;
+
 /** `image_key` 缓存上限：一次交付最多 4 张，留几轮历史足够命中流式修订。 */
 export const IMAGE_KEY_CACHE_MAX = 32;
 
@@ -31,6 +34,8 @@ const ALT_MAX = 80;
 
 export interface InlineDeliveryPorts {
   upload(bytes: Uint8Array, fileName: string): Promise<string>;
+  /** 上传失败的告警钩子：线上要能区分缺 scope、频控与网络问题，不能只靠用户看到的说明文字。 */
+  onUploadError?(error: unknown, fileName: string): void;
 }
 
 export interface PreparedDelivery {
@@ -38,11 +43,11 @@ export interface PreparedDelivery {
   body: string;
   /** 卡片装不下、走文本降级时用的正文：锚点已换成说明文字。 */
   noteBody: string;
-  /** 跟着卡片一起单发的图片：没锚点的，以及内嵌失败、已降级成说明文字的。 */
-  separate: readonly DeliveryImage[];
+  /** 卡片装得下时跟着卡片一起单发的图片：没锚点的，以及内嵌失败、已降级成说明文字的。 */
+  cardImages: readonly DeliveryImage[];
   /** 一张卡片都发不出去时全部要单发的图片（含内嵌成功的，否则用户看不到图）。 */
-  all: readonly DeliveryImage[];
-  /** 真正内嵌进正文的张数。 */
+  fallbackImages: readonly DeliveryImage[];
+  /** 真正内嵌进正文的张数（日志与用例用它确认降级范围）。 */
   inlined: number;
 }
 
@@ -62,17 +67,17 @@ export async function prepareDeliveryImages(
   // 没有图片就什么都不做：正文里出现的 `{{dsh-image:N}}` 是用户/模型自己写的字样，
   // 不是核心给的锚点，改它等于篡改用户文本。
   if (images.length === 0) {
-    return { body: delivery.body, noteBody: delivery.body, separate: [], all: [], inlined: 0 };
+    return { body: delivery.body, noteBody: delivery.body, cardImages: [], fallbackImages: [], inlined: 0 };
   }
   const anchorOf = new Map<string, DeliveryImage>();
   for (const image of images) {
-    const placeholder = image.placeholder;
-    if (placeholder === undefined || placeholder === '') continue;
+    const placeholder = validAnchor(image);
+    if (placeholder === undefined) continue;
     // 同一锚点重复出现时只认第一张：后面的图没有位置，只能单发。
     if (!anchorOf.has(placeholder)) anchorOf.set(placeholder, image);
   }
 
-  const separate: DeliveryImage[] = [];
+  const cardImages: DeliveryImage[] = [];
   const noteOf = new Map<string, string>();
   const keyOf = new Map<string, string>();
   /** 上传失败的图片不再尝试单发：同一个上传接口刚失败过，再发一次只会把整条交付拖成失败。 */
@@ -82,12 +87,13 @@ export async function prepareDeliveryImages(
     if (!delivery.body.includes(placeholder)) {
       // 锚点在正文里找不到（核心降级、正文被裁剪）：说明一句，图仍单发，不丢。
       noteOf.set(placeholder, noteText(labelOf(image), '图片单独发送'));
-      separate.push(strip(image));
+      cardImages.push(strip(image));
       continue;
     }
     try {
       keyOf.set(placeholder, await uploadOnce(image, ports, cache));
-    } catch {
+    } catch (error) {
+      ports.onUploadError?.(error, fileNameOf(image));
       // 用户已经看到正文里的说明文字，就不再冒一次让整条交付失败的风险。
       noteOf.set(placeholder, noteText(labelOf(image), '图片没能发送'));
       unsendable.add(placeholder);
@@ -97,14 +103,19 @@ export async function prepareDeliveryImages(
   // 没有锚点的图片保持旧行为；同一锚点下的重复图片没有位置，也单发。
   const seen = new Set<string>();
   for (const image of images) {
-    const placeholder = image.placeholder;
-    const first = placeholder !== undefined && placeholder !== '' && !seen.has(placeholder);
-    if (first) {
-      seen.add(placeholder);
-      // 第一张留给锚点：内嵌成功就进正文，失败时上面已经放进 separate 了。
+    const placeholder = validAnchor(image);
+    if (placeholder === undefined) {
+      // 没有锚点，或锚点形状不合法（当它不存在走单发，不能既不上传也不单发）。
+      cardImages.push(strip(image));
       continue;
     }
-    separate.push(strip(image));
+    if (seen.has(placeholder)) {
+      // 同一锚点的第二张起没有位置可放，只能单发。
+      cardImages.push(strip(image));
+      continue;
+    }
+    // 第一张留给锚点：内嵌成功就进正文，失败时上面已经放进 separate 了。
+    seen.add(placeholder);
   }
 
   let inlined = 0;
@@ -125,8 +136,10 @@ export async function prepareDeliveryImages(
   return {
     body,
     noteBody,
-    separate,
-    all: images.filter((image) => image.placeholder === undefined || !unsendable.has(image.placeholder)).map(strip),
+    cardImages,
+    fallbackImages: images
+      .filter((image) => image.placeholder === undefined || !unsendable.has(image.placeholder))
+      .map(strip),
     inlined,
   };
 }
@@ -139,7 +152,21 @@ export async function prepareDeliveryImages(
  */
 function replaceAnchors(body: string, render: (placeholder: string) => string): string {
   if (!body.includes('{{dsh-image:')) return body;
-  return body.replace(PLACEHOLDER, (match) => render(match));
+  // 兜底：形状不规范的残余锚点（核心某天放宽了编号、或正文被截断）也要换掉，
+  // 任何情况下都不能把裸锚点发给用户。
+  return body.replace(PLACEHOLDER, (match) => render(match)).replace(/\{\{dsh-image:[^{}]*\}\}/g, strayNote());
+}
+
+/**
+ * 图片可用的锚点：形状必须合法。
+ *
+ * 核心放宽编号规则、或锚点里塞了别的东西时，这里返回 `undefined` —— 当作「没有位置信息」
+ * 走单发，既不浪费一次上传，也不会在正文里留下既不被替换、也不进单发列表的字符串。
+ */
+function validAnchor(image: DeliveryImage): string | undefined {
+  const placeholder = image.placeholder;
+  if (placeholder === undefined || placeholder === '') return undefined;
+  return ANCHOR.test(placeholder) ? placeholder : undefined;
 }
 
 async function uploadOnce(
@@ -147,8 +174,8 @@ async function uploadOnce(
   ports: InlineDeliveryPorts,
   cache: Map<string, string>,
 ): Promise<string> {
-  const bytes = Buffer.from(image.data, 'base64');
-  const digest = createHash('sha1').update(bytes).digest('hex');
+  // 直接用 base64 字符串做键：省掉一次解码与再编码，20 MB 图在多次流式修订下差得很明显。
+  const digest = createHash('sha1').update(image.data).digest('hex');
   const hit = cache.get(digest);
   if (hit !== undefined) {
     // 命中要刷新顺序：Map 的迭代顺序就是淘汰顺序，否则热键会被旧键挤掉。
@@ -156,7 +183,7 @@ async function uploadOnce(
     cache.set(digest, hit);
     return hit;
   }
-  const key = await ports.upload(bytes, fileNameOf(image));
+  const key = await ports.upload(Buffer.from(image.data, 'base64'), fileNameOf(image));
   cache.set(digest, key);
   while (cache.size > IMAGE_KEY_CACHE_MAX) {
     const oldest = cache.keys().next();
@@ -169,6 +196,8 @@ async function uploadOnce(
 /**
  * 替代文字直接拼进 `![alt](image_key)` 会破坏语法：核心的 `alt`/`name` 都是
  * `s.string({ max })`，不限制字符，`]`、`[`、反斜杠与换行都能出现。这里压成一行安全文案。
+ *
+ * `!` 不用去：它在 `[…]` 里面不参与解析，去掉反而让「重要！」这类文案变味。
  */
 export function safeAlt(raw: string | undefined): string {
   const flattened = (raw ?? '')
