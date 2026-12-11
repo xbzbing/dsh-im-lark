@@ -155,6 +155,52 @@ test('发消息：把参数交给栈，返回消息 id', async () => {
   });
 });
 
+test('发消息：正文里的本地图片先上传再内嵌，失败时不发送', async () => {
+  await withTempDir(async (dir) => {
+    const image = dir.at('shot.png');
+    await writeFile(image, new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
+
+    const registry = captureRegistry();
+    const docs = new DocumentStore({ dataDir: dir.path });
+    const sent: Array<{ text: string; title?: string }> = [];
+    const uploads: string[] = [];
+    const stack = fakeStack(docsApi(), {
+      api: {
+        async uploadImage({ bytes, fileName }: { bytes: Uint8Array; fileName: string }) {
+          uploads.push(fileName);
+          assert.equal(bytes.byteLength, 4);
+          return { imageKey: 'img_key_1' };
+        },
+      } as never,
+      async sendOwnerMessage(input) {
+        sent.push(input);
+        return { ok: true, messageIds: ['om_inline'], messagesSent: 1 };
+      },
+    });
+    registerAgentTools(deps({ registry, stack, docs }));
+    const tool = registry.tools.find((item) => item.name === 'lark_send_message')!;
+    const result = await tool.execute(
+      { text: `看图：\n\n![截图](<${image}>)` },
+      { signal: new AbortController().signal },
+    );
+
+    assert.deepEqual(uploads, ['shot.png']);
+    assert.equal(sent.length, 1);
+    assert.match(sent[0]!.text, /!\[截图\]\(img_key_1\)/);
+    assert.doesNotMatch(sent[0]!.text, /shot\.png/);
+    assert.deepEqual(result, { ok: true, messageIds: ['om_inline'], messagesSent: 1, images: 1 });
+
+    await assert.rejects(
+      tool.execute(
+        { text: `![x](${dir.at('missing.png')})` },
+        { signal: new AbortController().signal },
+      ),
+      /ENOENT|no such file/i,
+    );
+    assert.equal(sent.length, 1, '读图失败时不应调用发送');
+  });
+});
+
 test('发图片：读本机文件并交给栈；扩展名不对时拒绝', async () => {
   await withTempDir(async (dir) => {
     const path = join(dir.path, 'a.png');
