@@ -62,6 +62,15 @@ export interface DeliveryImage {
   mediaType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
   data: string;
   name?: string;
+  /**
+   * 正文里的位置锚点（形如 `{{dsh-image:1}}`）。
+   *
+   * 只有桥声明 `outbound.inlineImages` 时核心才带：桥上传后把锚点换成
+   * `![alt](image_key)`，图片就落在原文位置，不用再单发图片消息。
+   */
+  placeholder?: string;
+  /** 替代文字：`placeholder` 的说明文字，缺省时退回 `name`。 */
+  alt?: string;
 }
 
 export interface Delivery {
@@ -118,6 +127,13 @@ export interface BridgeCapabilities {
     windowMs?: number;
     maxMessagesPerWindow?: number;
     images?: boolean;
+    /**
+     * 能把 `images` 按 `placeholder` 内嵌进正文；只在 `images: true` 时有意义。
+     *
+     * 声明之后核心会把图片位置发成锚点、正文不等价于降级文本，所以桥必须自己
+     * 兜住上传失败与卡片装不下两种情况下的说明文字。
+     */
+    inlineImages?: boolean;
   };
 }
 
