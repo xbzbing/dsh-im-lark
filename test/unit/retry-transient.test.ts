@@ -20,16 +20,18 @@ n=$(cat "$COUNT" 2>/dev/null || echo 0)
 n=$((n + 1))
 printf '%s' "$n" > "$COUNT"
 if [ "$n" -le "$FAIL_TIMES" ]; then
-  case "$FAIL_KIND" in
-    transient)
-      echo "stdout noise from attempt $n"
-      echo 'non-200 OK status code: 504 Gateway Timeout body: "<!DOCTYPE html>... Unicorn! ..."' >&2
-      ;;
-    permanent)
-      echo 'HTTP 404: Not Found (https://api.github.com/repos/o/r/releases/tags/v9.9.9)' >&2
-      ;;
-  esac
-  exit 1
+  if [ -z "\${FAIL_SILENT:-}" ]; then
+    case "$FAIL_KIND" in
+      transient)
+        echo "stdout noise from attempt $n"
+        echo 'non-200 OK status code: 504 Gateway Timeout body: "<!DOCTYPE html>... Unicorn! ..."' >&2
+        ;;
+      permanent)
+        echo 'HTTP 404: Not Found (https://api.github.com/repos/o/r/releases/tags/v9.9.9)' >&2
+        ;;
+    esac
+  fi
+  exit "\${FAIL_RC:-1}"
 fi
 printf 'ok on attempt %s\\n' "$n"
 `;
@@ -239,6 +241,59 @@ test('a bare call under set -e aborts the step', () => {
   assert.equal(run.status, 1);
   assert.equal(attemptsOf(stub), 1);
   assert.doesNotMatch(run.stdout, /unreachable/);
+});
+
+test('a pipeline gets only the successful attempt', () => {
+  const stub = makeStub();
+  const run = bash(
+    'set -euo pipefail\n. "$1"\nRETRY_DELAYS="0 0"\nout=$(retry_transient "$2" | tail -1)\nprintf \'[%s]\' "$out"\n',
+    [LIB, stub.path],
+    { COUNT: stub.countFile, FAIL_TIMES: '1', FAIL_KIND: 'transient' },
+  );
+
+  assert.equal(run.status, 0);
+  assert.equal(run.stdout, '[ok on attempt 2]');
+});
+
+test('the probe shape `… >/dev/null 2>&1 && echo done || true` stays usable', () => {
+  const stub = makeStub();
+  const script = [
+    'set -euo pipefail',
+    '. "$1"',
+    'RETRY_DELAYS="0 0"',
+    'if retry_transient "$2" >/dev/null 2>&1 && echo found; then :; else echo missing; fi',
+    '',
+  ].join('\n');
+
+  const retried = bash(script, [LIB, stub.path], {
+    COUNT: stub.countFile,
+    FAIL_TIMES: '1',
+    FAIL_KIND: 'transient',
+  });
+  assert.equal(retried.status, 0);
+  assert.equal(retried.stdout.trim(), 'found');
+
+  const failed = bash(script, [LIB, stub.path], {
+    COUNT: stub.countFile,
+    FAIL_TIMES: '9',
+    FAIL_KIND: 'permanent',
+  });
+  assert.equal(failed.status, 0);
+  assert.equal(failed.stdout.trim(), 'missing');
+});
+
+test('a silent non-zero exit (like ls-remote --exit-code) is not retried', () => {
+  const stub = makeStub();
+  const run = bash(CALL, [LIB, '0 0', stub.path], {
+    COUNT: stub.countFile,
+    FAIL_TIMES: '9',
+    FAIL_KIND: 'permanent',
+    FAIL_SILENT: '1',
+    FAIL_RC: '2',
+  });
+
+  assert.equal(run.status, 2);
+  assert.equal(attemptsOf(stub), 1);
 });
 
 // ---------------------------------------------------------------------------
