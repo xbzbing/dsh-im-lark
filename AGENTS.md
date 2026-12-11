@@ -36,6 +36,7 @@
 - `state/sent.ts`：已发消息登记表（撤回边界；出站链路每发一条登记一条，撤回前先查表）
 - `local-file.ts`：本机文件读取，先按大小/类型拦一道
 - `inline-images.ts` / `markdown.ts`：正文里的本地图片上传并原位换成 `image_key`；围栏与行内单元判定（`outbound.ts` 的分条共用）
+- `inline-delivery.ts`：核心交付的图片锚点（`DeliveryImage.placeholder`）换成 `image_key`；按内容哈希缓存、替代文字清洗、失败与装不下时的说明文字降级
 - `standalone.ts`：独立会话与命令分发（解析在 `standalone-command.ts`，`/sessions` 编排在 `standalone-sessions.ts`，`/send` 与 `/queue` 编排在 `standalone-send.ts`，`/switch` 编排在 `standalone-switch.ts`，`/models` 与 `/model` 在 `standalone-models.ts`，状态文案在 `standalone-status.ts`，公共类型在 `standalone-types.ts`）
 - `session-list.ts` / `session-watch.ts`：`/sessions` 的列表与序号、`/send` 等一轮回答
 - `reactions.ts` / `done-align.ts`：表情反馈的取值与「哪条消息答完了」的对齐
