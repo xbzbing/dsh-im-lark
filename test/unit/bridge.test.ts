@@ -31,6 +31,8 @@ interface Fixture {
   api: LarkApi;
   sentChatIds: string[];
   contents: string[];
+  /** 每次出站调用的消息类型，用来区分「一张卡」与「卡片 + 图片消息」。 */
+  msgTypes: () => readonly string[];
   attach(handle: BridgeHandle): void;
   setReply(messageId: string): void;
 }
@@ -48,12 +50,15 @@ function fixture(
     markDone?: (platformMessageId: string) => void;
     logger?: LarkLogger;
     onSent?: (record: SentMessageRecord) => void;
+    /** 让图片上传失败，验证交付路径的内嵌降级。 */
+    uploadFails?: boolean;
   } = {},
 ): Fixture {
   const operations: NativeOperation[] = [];
   const patches: unknown[] = [];
   const sentChatIds: string[] = [];
   const contents: string[] = [];
+  const msgTypes: string[] = [];
   let current: Delivery | null = null;
   let sequence = 0;
 
@@ -62,13 +67,16 @@ function fixture(
       sequence += 1;
       sentChatIds.push(input.chatId);
       contents.push(input.content);
+      msgTypes.push(input.msgType);
       operations.push({ kind: 'send', deliveryId: current?.id ?? '', ...(current?.stream === undefined ? {} : { streamId: current.stream.id }) });
-      assert.equal(input.msgType, 'interactive');
+      // 独立图片/文件分段是出站既有行为；卡片必须是 interactive。
+      if (input.msgType !== 'image' && input.msgType !== 'file') assert.equal(input.msgType, 'interactive');
       return { messageId: `om_${sequence}` };
     },
     async replyMessage(input) {
       sequence += 1;
       contents.push(input.content);
+      msgTypes.push(input.msgType);
       operations.push({ kind: 'send', deliveryId: current?.id ?? '', ...(current?.stream === undefined ? {} : { streamId: current.stream.id }) });
       assert.equal(input.messageId, 'om_known');
       return { messageId: `om_${sequence}` };
@@ -83,6 +91,7 @@ function fixture(
     },
     async removeReaction() {},
     async uploadImage() {
+      if (options.uploadFails === true) throw new Error('上传失败');
       return { imageKey: 'img_1' };
     },
     async uploadFile() {
@@ -127,6 +136,7 @@ function fixture(
     api,
     sentChatIds,
     contents,
+    msgTypes: () => msgTypes,
     attach: (handle) => bridge.attach(handle),
     setReply: (messageId) => {
       void bridge.receive({
@@ -1004,4 +1014,129 @@ test('桥：流式卡片超限改分条后，终稿内容仍要发出并补一�
   assert.match(JSON.stringify(contents.slice(beforeFinal)), /最终答案/u);
   assert.equal(marked.length, 1, '分条后的终稿仍要给原消息补一次');
   assert.deepEqual(marked, ['om_known']);
+});
+
+/** 交付图片的 base64：内容不同就换首字节，用来验证「按内容去重」。 */
+function imageData(seed: number): string {
+  return Buffer.from([seed, 9, 9, 9]).toString('base64');
+}
+
+const INLINE_IMAGE = {
+  mediaType: 'image/png' as const,
+  data: imageData(1),
+  name: '架构图.png',
+  placeholder: '{{dsh-image:1}}',
+  alt: '架构图',
+};
+
+test('桥：交付图片按锚点内嵌，整条只发一张卡，不再单发图片消息', async () => {
+  const { provider, contents, msgTypes } = fixture();
+
+  const receipt = await provider.deliver({
+    ...DELIVERY,
+    id: 'dlv_inline',
+    body: '上图\n\n{{dsh-image:1}}\n\n下图',
+    images: [INLINE_IMAGE],
+  });
+
+  assert.equal(receipt.status, 'sent');
+  assert.equal(receipt.messagesSent, 1, '内嵌成功时整条只有一张卡');
+  assert.deepEqual(msgTypes(), ['interactive']);
+  const text = cardText(contents[0]!);
+  assert.match(text, /!\[架构图\]\(img_\d+\)/u);
+  assert.match(text, /上图/u);
+  assert.match(text, /下图/u);
+  assert.doesNotMatch(text, /\{\{dsh-image:/u);
+});
+
+test('桥：内嵌上传失败时正文留说明文字，图片仍单独发出，交付不失败', async () => {
+  const { provider, contents, msgTypes } = fixture({ uploadFails: true });
+
+  const receipt = await provider.deliver({
+    ...DELIVERY,
+    id: 'dlv_fail',
+    body: '正文\n\n{{dsh-image:1}}',
+    images: [INLINE_IMAGE],
+  });
+
+  assert.equal(receipt.status, 'sent', '图片发不出去不能让整条回答失败');
+  assert.equal(receipt.messagesSent, 1, '只剩一张说明用的卡片');
+  assert.deepEqual([...msgTypes()], ['interactive']);
+  const text = cardText(contents[0]!);
+  assert.match(text, /没能发送/u);
+  assert.doesNotMatch(text, /\{\{dsh-image:/u);
+});
+
+test('桥：旧核心不带锚点时行为不变（卡片 + 独立图片消息）', async () => {
+  const { provider, msgTypes } = fixture();
+  const { placeholder: _placeholder, alt: _alt, ...legacy } = INLINE_IMAGE;
+
+  const receipt = await provider.deliver({
+    ...DELIVERY,
+    id: 'dlv_legacy',
+    body: '旧核心的正文',
+    images: [legacy],
+  });
+
+  assert.equal(receipt.status, 'sent');
+  assert.equal(receipt.messagesSent, 2);
+  assert.deepEqual([...msgTypes()], ['interactive', 'image']);
+});
+
+test('桥：卡片装不下时正文降级成说明文字，图片全部单发，不漏锚点', async () => {
+  const { provider, contents, msgTypes } = fixture({ maxText: 100_000 });
+
+  const receipt = await provider.deliver({
+    ...DELIVERY,
+    id: 'dlv_huge',
+    body: `${'长'.repeat(20_000)}\n\n{{dsh-image:1}}`,
+    images: [INLINE_IMAGE],
+  });
+
+  assert.equal(receipt.status, 'sent');
+  assert.ok(msgTypes().includes('image'), '装不下时图片要单独发出去');
+  for (const content of contents) {
+    assert.doesNotMatch(content, /\{\{dsh-image:/u);
+  }
+  const all = contents
+    .filter((_content, index) => msgTypes()[index] === 'interactive')
+    .map((content) => cardText(content))
+    .join('\n');
+  assert.match(all, /图片单独发送/u);
+});
+
+test('桥：流式修订的 patch 也用内联后的正文', async () => {
+  const { provider, patches } = fixture();
+  const stream = { id: 's_inline', revision: 1, final: false };
+  const delivery: Delivery = {
+    ...DELIVERY,
+    id: 'dlv_stream',
+    body: '上图\n\n{{dsh-image:1}}',
+    images: [INLINE_IMAGE],
+    stream,
+  };
+
+  await provider.deliver(delivery);
+  await provider.deliver({ ...delivery, id: 'dlv_stream_2', stream: { ...stream, revision: 2 } });
+
+  assert.equal(patches.length, 1, '第二次修订原地 patch');
+  const text = cardText(JSON.stringify(patches[0]));
+  assert.match(text, /!\[架构图\]\(img_\d+\)/u);
+  assert.doesNotMatch(text, /\{\{dsh-image:/u);
+});
+
+test('桥：被替代的卡片重画时仍带 image_key，不回退成锚点', async () => {
+  const { provider, patches } = fixture();
+
+  await provider.deliver({
+    ...DELIVERY,
+    id: 'dlv_old',
+    body: '旧回答\n\n{{dsh-image:1}}',
+    images: [INLINE_IMAGE],
+  });
+  await provider.deliver({ ...DELIVERY, id: 'dlv_new', body: '新回答', supersedes: 'dlv_old' });
+
+  const old = cardText(JSON.stringify(patches[0]));
+  assert.match(old, /!\[架构图\]\(img_\d+\)/u);
+  assert.doesNotMatch(old, /\{\{dsh-image:/u);
 });
