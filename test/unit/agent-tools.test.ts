@@ -201,6 +201,71 @@ test('发消息：正文里的本地图片先上传再内嵌，失败时不发�
   });
 });
 
+test('发消息：第二张图失败时一张消息都不发', async () => {
+  await withTempDir(async (dir) => {
+    const first = dir.at('a.png');
+    const second = dir.at('b.png');
+    await writeFile(first, new Uint8Array([1]));
+    await writeFile(second, new Uint8Array([1]));
+
+    const registry = captureRegistry();
+    const docs = new DocumentStore({ dataDir: dir.path });
+    let sends = 0;
+    const stack = fakeStack(docsApi(), {
+      api: {
+        async uploadImage({ fileName }: { fileName: string }) {
+          if (fileName === 'b.png') throw new Error('上传图片失败');
+          return { imageKey: 'img_key_1' };
+        },
+      } as never,
+      async sendOwnerMessage() {
+        sends += 1;
+        return { ok: true, messageIds: ['om_1'], messagesSent: 1 };
+      },
+    });
+    registerAgentTools(deps({ registry, stack, docs }));
+    const tool = registry.tools.find((item) => item.name === 'lark_send_message')!;
+
+    await assert.rejects(
+      tool.execute(
+        { text: `![a](<${first}>)\n\n![b](<${second}>)` },
+        { signal: new AbortController().signal },
+      ),
+      /上传图片失败/,
+    );
+    assert.equal(sends, 0, '内联失败时不应调用发送');
+  });
+});
+
+test('发消息：内嵌单张图超过 10 MB 时拒绝', async () => {
+  await withTempDir(async (dir) => {
+    const huge = dir.at('huge.png');
+    await writeFile(huge, new Uint8Array([1]));
+    await truncate(huge, 10 * 1024 * 1024 + 1);
+
+    const registry = captureRegistry();
+    const docs = new DocumentStore({ dataDir: dir.path });
+    let sends = 0;
+    registerAgentTools(deps({
+      registry,
+      stack: fakeStack(docsApi(), {
+        api: { uploadImage: async () => ({ imageKey: 'img_key_1' }) } as never,
+        async sendOwnerMessage() {
+          sends += 1;
+          return { ok: true, messageIds: ['om_1'], messagesSent: 1 };
+        },
+      }),
+      docs,
+    }));
+    const tool = registry.tools.find((item) => item.name === 'lark_send_message')!;
+    await assert.rejects(
+      tool.execute({ text: `![x](<${huge}>)` }, { signal: new AbortController().signal }),
+      /图片超过 10 MB/,
+    );
+    assert.equal(sends, 0);
+  });
+});
+
 test('发图片：读本机文件并交给栈；扩展名不对时拒绝', async () => {
   await withTempDir(async (dir) => {
     const path = join(dir.path, 'a.png');

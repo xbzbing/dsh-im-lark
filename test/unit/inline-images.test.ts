@@ -145,3 +145,104 @@ test('内联：上传失败向上抛出，调用方不会继续发送', async ()
   });
   await assert.rejects(inlineLocalImages('![x](/tmp/a.png)', fake), /上传图片失败/);
 });
+
+test('内联：路径里的括号按深度配对，不被当成结束符', async () => {
+  const fake = ports();
+  const result = await inlineLocalImages('![x](/tmp/Screenshot (1).png)', fake);
+  assert.deepEqual(fake.uploaded, ['Screenshot (1).png']);
+  assert.equal(result.text, '![x](img_key_1)');
+
+  const angled = ports();
+  const second = await inlineLocalImages('![x](</tmp/a(1)(2).png>)', angled);
+  assert.deepEqual(angled.uploaded, ['a(1)(2).png']);
+  assert.equal(second.text, '![x](img_key_1)');
+});
+
+test('内联：markdown title 不影响路径解析', async () => {
+  for (const text of ['![x](/tmp/a.png "标题")', "![x](/tmp/a.png '标题')", '![x](</tmp/a.png> "标题")']) {
+    const fake = ports();
+    const result = await inlineLocalImages(text, fake);
+    assert.deepEqual(fake.uploaded, ['a.png'], text);
+    assert.equal(result.text, '![x](img_key_1)', text);
+  }
+});
+
+test('内联：括号没闭合时明确报错，不静默放过', async () => {
+  const fake = ports();
+  await assert.rejects(
+    inlineLocalImages('![x](/tmp/a.png', fake),
+    /无法解析的图片路径/,
+  );
+  const extra = ports();
+  await assert.rejects(
+    inlineLocalImages('![x](/tmp/a.png "标题)', extra),
+    /无法解析的图片路径/,
+  );
+});
+
+test('内联：HTML 注释里的图片不处理', async () => {
+  const fake = ports();
+  const result = await inlineLocalImages(
+    '正文 <!-- ![x](/tmp/comment.png) --> 继续 ![y](/tmp/real.png)',
+    fake,
+  );
+  assert.deepEqual(fake.uploaded, ['real.png']);
+  assert.equal(result.images, 1);
+  assert.match(result.text, /<!-- !\[x\]\(\/tmp\/comment\.png\) -->/);
+});
+
+test('内联：未闭合的围栏或注释里有图片时报错，不静默跳过', async () => {
+  const fenced = ports();
+  await assert.rejects(
+    inlineLocalImages('```md\n![x](/tmp/a.png)\n', fenced),
+    /代码块没有闭合/,
+  );
+  assert.deepEqual(fenced.uploaded, []);
+
+  const commented = ports();
+  await assert.rejects(
+    inlineLocalImages('<!-- ![x](/tmp/a.png)\n', commented),
+    /HTML 注释没有闭合/,
+  );
+
+  // 没有本地图片时，未闭合的围栏只是普通文本，不拦。
+  const plain = ports();
+  const result = await inlineLocalImages('```md\n普通示例\n', plain);
+  assert.equal(result.images, 0);
+  assert.equal(result.text, '```md\n普通示例\n');
+});
+
+test('内联：合计恰好 20 MB 仍然放行，超一点就报错', async () => {
+  const fiveMb = 5 * 1024 * 1024;
+  const exact = ports({ bytes: new Uint8Array(fiveMb) });
+  const text = [0, 1, 2, 3].map((index) => `![x](/tmp/${index}.png)`).join('\n');
+  const result = await inlineLocalImages(text, exact);
+  assert.equal(result.images, 4);
+
+  const over = ports({ bytes: new Uint8Array(fiveMb) });
+  await assert.rejects(
+    inlineLocalImages(`${text}\n![x](/tmp/extra.png)`, over),
+    /最多内嵌 4 张图片/,
+  );
+});
+
+test('内联：大写扩展名与中文路径照常处理', async () => {
+  const fake = ports();
+  const result = await inlineLocalImages('![x](/tmp/图片.PNG)', fake);
+  assert.deepEqual(fake.uploaded, ['图片.PNG']);
+  assert.equal(result.text, '![x](img_key_1)');
+});
+
+test('内联：两个字面反斜杠后的图片照常处理，一个反斜杠才是转义', async () => {
+  const fake = ports();
+  const result = await inlineLocalImages('\\\\![x](/tmp/a.png) 与 \\![y](/tmp/b.png)', fake);
+  assert.deepEqual(fake.uploaded, ['a.png']);
+  assert.equal(result.images, 1);
+});
+
+test('内联：file:// 大小写与主机名都认', async () => {
+  const fake = ports();
+  const result = await inlineLocalImages('![x](FILE://localhost/tmp/a%20b.png)', fake);
+  assert.deepEqual(fake.uploaded, ['a b.png']);
+  assert.equal(result.text, '![x](img_key_1)');
+});
