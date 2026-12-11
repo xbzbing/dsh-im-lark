@@ -1049,7 +1049,7 @@ test('桥：交付图片按锚点内嵌，整条只发一张卡，不再单发�
   assert.doesNotMatch(text, /\{\{dsh-image:/u);
 });
 
-test('桥：内嵌上传失败时正文留说明文字，图片仍单独发出，交付不失败', async () => {
+test('桥：内嵌上传失败时正文留说明文字，不再冒险重发图片，交付仍成功', async () => {
   const { provider, contents, msgTypes } = fixture({ uploadFails: true });
 
   const receipt = await provider.deliver({
@@ -1139,4 +1139,44 @@ test('桥：被替代的卡片重画时仍带 image_key，不回退成锚点', a
   const old = cardText(JSON.stringify(patches[0]));
   assert.match(old, /!\[架构图\]\(img_\d+\)/u);
   assert.doesNotMatch(old, /\{\{dsh-image:/u);
+});
+
+test('桥：能力声明里有 inlineImages，交付内联的开关挂在这里', () => {
+  const { provider } = fixture();
+  assert.equal(provider.capabilities.outbound.images, true);
+  assert.equal(provider.capabilities.outbound.inlineImages, true);
+});
+
+test('桥：一张内嵌 + 一张没有锚点时，卡片带 image_key 且多一条图片消息', async () => {
+  const { provider, contents, msgTypes } = fixture();
+
+  const receipt = await provider.deliver({
+    ...DELIVERY,
+    id: 'dlv_mixed',
+    body: '上图\n\n{{dsh-image:1}}\n\n下图',
+    images: [INLINE_IMAGE, { mediaType: 'image/jpeg', data: imageData(2), name: '照片.jpg' }],
+  });
+
+  assert.equal(receipt.status, 'sent');
+  assert.equal(receipt.messagesSent, 2, '内嵌一张 + 单发一张');
+  assert.deepEqual([...msgTypes()], ['interactive', 'image']);
+  const text = cardText(contents[0]!);
+  assert.match(text, /!\[架构图\]\(img_\d+\)/u);
+  assert.doesNotMatch(text, /\{\{dsh-image:/u);
+  assert.deepEqual(JSON.parse(contents[1]!), { image_key: 'img_1' });
+});
+
+test('桥：锚点形状不合法时图片照旧单发，正文不留占位符', async () => {
+  const { provider, contents, msgTypes } = fixture();
+
+  const receipt = await provider.deliver({
+    ...DELIVERY,
+    id: 'dlv_bad_anchor',
+    body: '正文 {{dsh-image:100}} 结尾',
+    images: [{ mediaType: 'image/png', data: imageData(1), name: '架构图.png', placeholder: '{{dsh-image:100}}' }],
+  });
+
+  assert.equal(receipt.status, 'sent');
+  assert.deepEqual([...msgTypes()], ['interactive', 'image'], '定位不了就退回单发，不能悄悄丢图');
+  assert.doesNotMatch(cardText(contents[0]!), /\{\{dsh-image:/u);
 });

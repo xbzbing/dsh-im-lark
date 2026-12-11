@@ -13,6 +13,7 @@ import { InteractionStore, MAX_ANSWER_QUESTIONS, answerFromAction, isAnswerable,
 import type { Card } from './cards.ts';
 import { errorText, failure, renderFallbackText } from './bridge-text.ts';
 import { prepareDeliveryImages } from './inline-delivery.ts';
+import type { PreparedDelivery } from './inline-delivery.ts';
 import type { LarkApi } from './lark/api.ts';
 import type { LarkLogger } from './lark/connection.ts';
 import type { LarkCardAction } from './lark/types.ts';
@@ -181,14 +182,18 @@ export function createLarkBridge(deps: BridgeDeps): LarkBridge {
       for (const target of doneTargets) deps.markDone?.(target);
     };
 
-    // 图文混排要在任何渲染与切分之前完成：锚点换成 `![alt](image_key)` 之后才受分条保护。
-    // 上传失败或装不下时，`noteBody` 里已经是说明文字，不会漏出裸锚点。
-    const prepared = await prepareDeliveryImages(delivery, {
-      upload: async (bytes, fileName) => (await deps.api.uploadImage({ bytes, fileName })).imageKey,
-    }, imageKeys);
-    /** 卡片与重画都按「锚点已换成 image_key」的正文走，用户看到的才是图上文下。 */
-    // 即使一张都没内嵌也要用 prepared.body：上传失败时那是说明文字，不是原始锚点。
-    const inlined: Delivery = { ...delivery, body: prepared.body };
+    // 图文混排必须在任何渲染与切分之前完成：锚点换成 `![alt](image_key)` 之后才受分条保护。
+    // 但只在真要发东西时才做——迟到的修订与已转分条的流会提前返回，没必要为它们上传图片。
+    let preparation: Promise<PreparedDelivery> | undefined;
+    const prepare = (): Promise<PreparedDelivery> => {
+      preparation ??= prepareDeliveryImages(delivery, {
+        upload: async (bytes, fileName) => (await deps.api.uploadImage({ bytes, fileName })).imageKey,
+        onUploadError: (error, fileName) => {
+          logger.warn?.('图片没能内嵌，正文已改成说明文字', fileName, errorText(error));
+        },
+      }, imageKeys);
+      return preparation;
+    };
 
     const stream = delivery.stream;
     let streamOversized = false;
@@ -205,7 +210,8 @@ export function createLarkBridge(deps: BridgeDeps): LarkBridge {
         return { deliveryId, status: 'sent', bridgeMessageId: current.messageId, messagesSent: 0 };
       }
       if (current !== undefined) {
-        const card = renderDeliveryCard(presented(inlined, current.quoted), { interactive: false });
+        const prepared = await prepare();
+        const card = renderDeliveryCard(presented(inlinedDelivery(delivery, prepared), current.quoted), { interactive: false });
         if (!cardFits(card)) {
           // 这次修订装不进卡片：只发一次分条最终稿，并把这条流标记为「不再原地更新」。
           streamOversized = true;
@@ -231,7 +237,10 @@ export function createLarkBridge(deps: BridgeDeps): LarkBridge {
     const replyTarget = delivery.inReplyTo === undefined ? undefined : inbound.get(delivery.inReplyTo);
     // 引用气泡已经定位到原消息，卡片里不用再列一遍 `refs`（见 presented）。
     const quoted = replyTarget !== undefined;
-    const card = renderDeliveryCard(presented(inlined, quoted), { interactive: delivery.interaction !== undefined });
+    const prepared = await prepare();
+    // 即使一张都没内嵌也要用 prepared.body：上传失败时那是说明文字，不是原始锚点。
+    const rendered = inlinedDelivery(delivery, prepared);
+    const card = renderDeliveryCard(presented(rendered, quoted), { interactive: delivery.interaction !== undefined });
     const useCard = cardFits(card);
     // 交互卡装不下时明确降级：内容照发，回执里带 error 说明；状态仍是 sent，避免核心重投。
     const interactionDropped = delivery.interaction !== undefined && !useCard;
@@ -239,7 +248,7 @@ export function createLarkBridge(deps: BridgeDeps): LarkBridge {
       ? '\n\n（内容超过卡片上限，交互已降级为纯文本卡片；可直接回复文字作答，或到 Web 端处理。）'
       : '';
     // 卡片装得下时只带「没能内嵌」的图片；装不下时整个正文降级成说明文字，图片全部单发。
-    const outgoing = useCard ? prepared.separate : prepared.all;
+    const outgoing = useCard ? prepared.cardImages : prepared.fallbackImages;
     const outgoingImages = outgoing.map((image) => ({
       bytes: Buffer.from(image.data, 'base64'),
       fileName: image.name ?? `图片.${extensionOf(image.mediaType)}`,
@@ -279,7 +288,7 @@ export function createLarkBridge(deps: BridgeDeps): LarkBridge {
     if (messageId !== undefined) {
       // 存渲染副本：作答/过期重画要和首屏一致，不能再把「参考」段补回来。
       // 正文存实际发出去的那份：卡片里是 image_key，文本降级里是说明文字，重画才不会回退成锚点。
-      const shown = useCard ? inlined : { ...delivery, body: prepared.noteBody };
+      const shown = useCard ? rendered : { ...delivery, body: prepared.noteBody };
       remember(delivered, deliveryId, { delivery: presented(shown, quoted), messageId }, MAX_DELIVERED);
       if (stream !== undefined) {
         if (streamOversized || !cardFits(card)) {
@@ -520,4 +529,9 @@ function remember<K, V>(map: Map<K, V>, key: K, value: V, max: number): void {
     if (oldest.done) break;
     map.delete(oldest.value);
   }
+}
+
+/** 渲染用副本：正文换成锚点已解析的那份，锚点字段留在 images 上不影响出站。 */
+function inlinedDelivery(delivery: Delivery, prepared: PreparedDelivery): Delivery {
+  return prepared.body === delivery.body ? delivery : { ...delivery, body: prepared.body };
 }
