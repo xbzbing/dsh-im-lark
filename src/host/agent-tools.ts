@@ -11,6 +11,7 @@
 import { basename, extname } from 'node:path';
 
 import { MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_IMAGE_BYTES } from '../shared/limits.ts';
+import { IMAGE_EXTENSIONS, IMAGE_EXTENSION_LABEL } from './media.ts';
 import {
   appendDocument,
   createDocument,
@@ -97,7 +98,7 @@ export function registerAgentTools(deps: AgentToolDeps): () => void {
 function sendMessageTool(deps: AgentToolDeps): AgentToolDefinition {
   return {
     name: 'lark_send_message',
-    description: '把一段 Markdown 渲染成飞书卡片发到主人私聊，支持标题、列表、代码块、引用和表格。正文里用 `![说明](/本机绝对路径)` 引用的本地图片会先上传再内嵌到同一张卡片；只支持 png/jpg/jpeg/webp/gif、单张不超过 10 MB、一条消息最多 4 张，图片读不到会直接报错而不是静默忽略。适合通知、汇报和把整理好的结果发到飞书；不能发给别人。',
+    description: `把一段 Markdown 渲染成飞书卡片发到主人私聊，支持标题、列表、代码块、引用和表格。正文里用 \`![说明](/本机绝对路径)\` 引用的本地图片会先上传再内嵌到同一张卡片；只支持 ${IMAGE_EXTENSION_LABEL}、单张不超过 10 MB、一条消息最多 4 张，图片读不到会直接报错而不是静默忽略；内嵌图片还要求应用开通 im:resource。适合通知、汇报和把整理好的结果发到飞书；不能发给别人。`,
     parameters: {
       type: 'object',
       properties: {
@@ -146,7 +147,7 @@ function sendMessageTool(deps: AgentToolDeps): AgentToolDefinition {
 function sendImageTool(deps: AgentToolDeps): AgentToolDefinition {
   return {
     name: 'lark_send_image',
-    description: '把本机一张图片发到主人的飞书私聊。支持 png/jpg/jpeg/webp/gif，单张不超过 10 MB。',
+    description: `把本机一张图片发到主人的飞书私聊。支持 ${IMAGE_EXTENSION_LABEL}，单张不超过 10 MB。`,
     parameters: {
       type: 'object',
       properties: {
@@ -169,8 +170,8 @@ function sendImageTool(deps: AgentToolDeps): AgentToolDefinition {
     async execute(args, exec) {
       const path = requireString(args, 'path');
       const extension = extname(path).toLowerCase();
-      if (!['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(extension)) {
-        throw new Error('只支持 png/jpg/jpeg/webp/gif 图片');
+      if (!IMAGE_EXTENSIONS.has(extension)) {
+        throw new Error(`只支持 ${IMAGE_EXTENSION_LABEL} 图片`);
       }
       const bytes = await readLocalFile(path, MAX_UPLOAD_IMAGE_BYTES, '图片', exec.signal, denyOptions(deps));
       const stack = stackOf(deps);

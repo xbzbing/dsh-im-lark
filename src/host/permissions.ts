@@ -63,6 +63,9 @@ export function relevantPermissionScopes(scopes: readonly LarkAppScope[]): Permi
  * `[['a', 'b'], ['c']]` 表示 a/b 任一 + c。
  */
 const TOOL_SCOPES: Readonly<Record<AgentToolName, readonly (readonly string[])[]>> = Object.freeze({
+  // 正文内嵌本地图片还要 `im:resource`（走 `/im/v1/images` 上传），但那条只在调用期
+  // 才需要：写进「与」会让只有发送权限的应用连纯文字都发不了（ADR-0012、ADR-0013）。
+  // 缺 scope 时由调用期报错，图片在发送前上传，属 fail-closed。
   lark_send_message: [['im:message:send_as_bot']],
   lark_send_image: [['im:message:send_as_bot'], ['im:resource']],
   lark_send_file: [['im:message:send_as_bot'], ['im:resource']],

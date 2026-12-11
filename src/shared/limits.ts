@@ -39,7 +39,11 @@ export const DELIVERY_IMAGES_MAX = 4;
 /** 一条工具消息最多内嵌几张本地图片：与核心出站图片上限一致。 */
 export const INLINE_IMAGES_MAX = DELIVERY_IMAGES_MAX;
 
-/** 单条工具消息内嵌图片的合计字节上限：与核心出站媒体预算一致。 */
+/**
+ * 单条工具消息内嵌图片的合计字节上限。
+ *
+ * 这是本插件自己给自己定的预算（4 × 10 MB 全放开太重），核心协议只约束张数与单张大小。
+ */
 export const INLINE_IMAGES_TOTAL_MAX_BYTES = 20 * 1024 * 1024;
 
 /** 下载入站资源的单次超时（毫秒）：事件处理是异步的，但不能无限挂。 */
