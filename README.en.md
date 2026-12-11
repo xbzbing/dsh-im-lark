@@ -25,7 +25,7 @@ The two modes are mutually exclusive: the core is used only when "Use my super a
 
 - **Feishu / Lark cloud documents**: read titles, content and blocks of authorized new-generation online documents (including documents in a knowledge base); create documents with Markdown, append at the end, replace one text block and delete plugin-created documents in its registry. App identity only; adding the owner as a collaborator after creation is best-effort. No sheets, bitable or wiki space and node management (see "Model tools" below for link formats, permissions and boundaries)
 - **Inbound**: text, rich text, images and files; images and files are saved to the plugin workspace (the session working directory in standalone mode) and their local paths are included in the message; voice, video and stickers get an explicit notice instead of being dropped silently
-- **Outbound**: Markdown cards, images and files; long answers are split by both character count and card size limits
+- **Outbound**: Markdown cards (local images can be embedded in the body), images and files; long answers are split by both character count and card size limits
 - **Quoted replies**: answers quote the message that triggered them, in DMs and groups alike
 - **Processing feedback**: an incoming message gets a `Get` reaction first; `DONE` is added to the original message only after the answer is actually delivered, and the two stay side by side. Being queued is not completion (the core queues the message and runs the task asynchronously). In core mode the plugin follows the core's `completes` markers (stall notices, dispatch receipts and transfer confirmations never carry them; cancelled, failed, approval-rejected or token-limit-truncated rounds do not carry them either, because they have no normal answer; older cores do not send them at all). Standalone mode aligns reactions per turn, and reminder answers are marked at settlement time (when only some questions are answered the reminder is still waiting, so no `DONE`). On failure only `Get` remains — never a false "done". Each message is marked once. Feishu has no official "typing" API
 - **Card updates**: streaming answers update the same card in place; after platform limits (14 days, 5 QPS per card) a new card is sent
@@ -128,7 +128,7 @@ Five cloud-document tools, three DM send tools, one group-send tool, one chat-me
 
 | Tool | Effect |
 | --- | --- |
-| `lark_send_message` | Render Markdown as a Feishu card and send it to the owner's DM, with an optional title |
+| `lark_send_message` | Render Markdown as a Feishu card and send it to the owner's DM, with an optional title; `![caption](/absolute/path)` in the body is uploaded and embedded in the same card (png/jpg/jpeg/webp/gif, ≤10 MB each, up to 4) |
 | `lark_send_image` | Send a local image to the owner's DM (png/jpg/jpeg/webp/gif, ≤10 MB) |
 | `lark_send_file` | Send a local file to the owner's DM (≤30 MB, type inferred from the extension) |
 | `lark_send_group_message` | Render Markdown as a card and send it to a group; verifies that the bot and the owner are both in the group first, and `mentions` only accepts member `open_id`s (other bots can be mentioned) |
@@ -145,8 +145,10 @@ only group-send entry: it only sends to groups where the owner is also a member,
 sending, and rejects a missing owner or non-member mentions. `mentions` takes member `open_id`s and prefixes
 the body with @ tags — other bots can be mentioned, but whether they respond depends on their own setup.
 `lark_send_message` and group send use cards rather than plain text, so headings, lists, code blocks, quotes
-and tables render as Markdown. Images and files are uploaded before sending by `lark_send_image` /
-`lark_send_file`.
+and tables render as Markdown. Local images in the body are uploaded by `lark_send_message` and replaced with
+`image_key`s, so text and images appear in the same card at their original positions; missing, unsupported or
+oversized images fail loudly instead of being dropped. Use `lark_send_image` for a standalone image, and
+`lark_send_file` for files.
 
 Here, "cloud documents" refers only to Feishu / Lark's **new-generation online documents**. In the API, `docx` is their type identifier, **not a Word `.docx` file**; this plugin does not provide Word file import or export. Document links can use `/docx/`, or `/wiki/` when pointing to a new-generation online document.
 

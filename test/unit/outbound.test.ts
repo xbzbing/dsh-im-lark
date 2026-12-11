@@ -106,6 +106,29 @@ test('分条：代码块跨段时补围栏，每段围栏成对', () => {
   assert.ok(joined.includes('const value59 = 59;'));
 });
 
+test('分条：切点不落进行内图片，每段图片语法都完整', () => {
+  // 图片 token 正好跨过 2000 字符边界：没保护时第一段会以 `![图](img_a` 结尾。
+  for (const offset of [1980, 1990, 1995]) {
+    const text = `${'A'.repeat(offset)} ![图](img_v3_abcdefghijklmnop) ${'B'.repeat(50)}`;
+    const segments = splitMarkdown(text, 2000);
+
+    assert.ok(segments.length > 1, `offset=${offset} 没切段`);
+    const joined = segments.join('');
+    assert.equal(joined.split('![图](img_v3_abcdefghijklmnop)').length - 1, 1, `offset=${offset} 图片语法被切坏`);
+    for (const segment of segments) {
+      assert.doesNotMatch(segment, /img_v3_abcdefghijklmnop\)?$/m, `offset=${offset} 残字外泄：${segment.slice(-30)}`);
+    }
+  }
+});
+
+test('分条：行内链接同样不被切开', () => {
+  const text = `${'A'.repeat(1995)} [文档](https://example.com/a/b) 结尾`;
+  const segments = splitMarkdown(text, 2000);
+
+  assert.ok(segments.length > 1);
+  assert.equal(segments.join('').split('[文档](https://example.com/a/b)').length - 1, 1);
+});
+
 test('交付：分条发送，首条走回复、其余走群发', async () => {
   const { api, sent } = fakeApi();
   const channel = new OutboundChannel({ api, chatId: 'oc_1', maxText: 40 });

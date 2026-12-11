@@ -21,6 +21,7 @@ import type { LarkApi } from './lark/api.ts';
 import type { LarkLogger } from './lark/connection.ts';
 import { LarkFailure, retryDelayMs, toLarkFailure } from './lark/errors.ts';
 import type { LarkFailureKind } from './lark/errors.ts';
+import { avoidInlineUnit, fenceOf } from './markdown.ts';
 import { RateGate } from './rate-limit.ts';
 import type { SentMessageRecord } from './state/sent.ts';
 
@@ -408,6 +409,9 @@ function hardSplit(block: string, limit: number): string[] {
   while (rest.length > limit) {
     let cut = rest.lastIndexOf('\n', limit);
     if (cut < Math.floor(limit / 2)) cut = limit;
+    // 切点落在 `![alt](image_key)` / `[文字](链接)` 里会把语法切成两半：
+    // 图片变成一段不显示的字面文本，链接变成半截 URL。宁可这一段短/长一点。
+    cut = avoidInlineUnit(rest, cut, Math.floor(limit / 2));
     let head = rest.slice(0, cut);
     const fence = openFence(head);
     if (fence !== null) head = `${head}\n${fence}`;
@@ -432,8 +436,7 @@ function openFence(text: string): string | null {
 }
 
 function fenceMarker(line: string): string | null {
-  const match = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
-  return match === null ? null : match[1]!;
+  return fenceOf(line);
 }
 
 /**
