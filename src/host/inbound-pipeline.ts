@@ -21,7 +21,7 @@ import type { SavedInboundMedia } from './inbound-media.ts';
 import type { LarkBridge } from './bridge.ts';
 import type { AcceptResult, OwnerFile, OwnerImage, OwnerMessageDraft } from './protocol.ts';
 import type { ClaimOutcome } from './claim.ts';
-import { extensionOf } from './media.ts';
+import { extensionOf, sniffImageType } from './media.ts';
 import { addReaction, REACTION_ACK } from './reactions.ts';
 import { SeenStore } from './state/seen.ts';
 
@@ -29,9 +29,6 @@ const TEXT_MAX = 20_000;
 
 /** 清理旧附件的最小间隔：每条消息都扫一次目录没必要。 */
 const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
-
-/** 图片类型白名单：只有这几种能当 `image` 交给核心。 */
-const KNOWN_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 
 export interface InboundPipelineOptions {
   api: LarkApi;
@@ -393,30 +390,6 @@ export class InboundPipeline {
     return files;
   }
 
-}
-
-/** 按文件头判断图片类型；平台给的 content-type 只作参考。 */
-export function sniffImageType(bytes: Uint8Array, contentType?: string): OwnerImage['mediaType'] | null {
-  if (bytes.byteLength >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
-  if (bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
-  if (bytes.byteLength >= 6 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) return 'image/gif';
-  if (
-    bytes.byteLength >= 12 &&
-    bytes[0] === 0x52 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x46 &&
-    bytes[8] === 0x57 &&
-    bytes[9] === 0x45 &&
-    bytes[10] === 0x42 &&
-    bytes[11] === 0x50
-  ) {
-    return 'image/webp';
-  }
-
-  const declared = contentType?.split(';')[0]?.trim().toLowerCase();
-  if (declared !== undefined && KNOWN_IMAGE_TYPES.has(declared)) return declared as OwnerImage['mediaType'];
-  return null;
 }
 
 /** 文件名只留叶子名，去掉控制字符与路径分隔符（协议要求）。 */

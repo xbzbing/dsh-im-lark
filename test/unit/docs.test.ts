@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { test } from 'node:test';
 
 import {
@@ -6,6 +8,7 @@ import {
   createDocument,
   describeDocError,
   documentUrl,
+  downloadDocumentImage,
   parseDocTarget,
   prepareDescendants,
   readDocument,
@@ -14,6 +17,7 @@ import {
 import type { LarkDocBlock, LarkDocsApi } from '../../src/host/lark/docs.ts';
 import { unavailableDocsApi } from '../../src/host/lark/docs.ts';
 import { LarkFailure } from '../../src/host/lark/errors.ts';
+import { withTempDir } from './helpers/temp.ts';
 
 function fakeApi(overrides: Partial<LarkDocsApi>): LarkDocsApi {
   return { ...unavailableDocsApi('测试未注入'), ...overrides };
@@ -349,5 +353,115 @@ test('错误文案：文档权限、创建/删除/分享 scope 说清楚', () =>
   assert.match(
     describeDocError(new LarkFailure({ kind: 'forbidden', status: 403 }), 'share'),
     /docs:permission.member:create/,
+  );
+});
+
+test('块摘要：图片块显示为 [图片]', () => {
+  assert.deepEqual(
+    simplifyBlock({ block_id: 'img', block_type: 27, image: { token: 'boximg' } }),
+    { blockId: 'img', blockType: 27, text: '[图片]' },
+  );
+});
+
+const PNG_BYTES = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+
+test('下载文档图片：按 block_id 找图片块，下载后写到工作区 inbox', async () => {
+  await withTempDir(async (dir) => {
+    let requestedToken = '';
+    const api = fakeApi({
+      async listBlocks() {
+        return {
+          blocks: [
+            { block_id: 'b1', block_type: 2, text: { elements: [{ text_run: { content: '正文' } }] } },
+            { block_id: 'img1', block_type: 27, image: { token: 'boximg' } },
+          ],
+          hasMore: false,
+        };
+      },
+      async downloadMedia({ token }) {
+        requestedToken = token;
+        return { bytes: PNG_BYTES, contentType: 'image/png' };
+      },
+    });
+
+    const result = await downloadDocumentImage({ api, documentId: 'doxcnA', blockId: 'img1', dir: dir.path });
+
+    assert.equal(requestedToken, 'boximg');
+    assert.equal(result.documentId, 'doxcnA');
+    assert.equal(result.blockId, 'img1');
+    assert.equal(result.mediaType, 'image/png');
+    assert.equal(result.bytes, PNG_BYTES.byteLength);
+    assert.equal(result.path, join(dir.path, 'inbox', 'doc-doxcnA', 'img1.png'));
+    assert.deepEqual(new Uint8Array(await readFile(result.path)), PNG_BYTES);
+  });
+});
+
+test('下载文档图片：块不存在、不是图片块、没有 token 都直接拒绝', async () => {
+  const cases: Array<{ blocks: LarkDocBlock[]; pattern: RegExp }> = [
+    { blocks: [{ block_id: 'b1', block_type: 2 }], pattern: /没有找到块 img1/ },
+    { blocks: [{ block_id: 'img1', block_type: 2 }], pattern: /不是图片块/ },
+    { blocks: [{ block_id: 'img1', block_type: 27, image: {} }], pattern: /没有素材 token/ },
+  ];
+  for (const item of cases) {
+    let downloaded = 0;
+    const api = fakeApi({
+      async listBlocks() {
+        return { blocks: item.blocks, hasMore: false };
+      },
+      async downloadMedia() {
+        downloaded += 1;
+        return { bytes: PNG_BYTES };
+      },
+    });
+    await assert.rejects(
+      () => downloadDocumentImage({ api, documentId: 'doxcnA', blockId: 'img1', dir: '/tmp/dsh-test-doc-image' }),
+      item.pattern,
+    );
+    assert.equal(downloaded, 0, '块校验不过时不应调下载接口');
+  }
+});
+
+test('下载文档图片：超过 10 MB 或不是图片格式时拒绝且不落盘', async () => {
+  await withTempDir(async (dir) => {
+    const oversized = fakeApi({
+      async listBlocks() {
+        return { blocks: [{ block_id: 'img1', block_type: 27, image: { token: 't' } }], hasMore: false };
+      },
+      async downloadMedia() {
+        return { bytes: new Uint8Array(10 * 1024 * 1024 + 1), contentType: 'image/png' };
+      },
+    });
+    await assert.rejects(
+      () => downloadDocumentImage({ api: oversized, documentId: 'doxcnA', blockId: 'img1', dir: dir.path }),
+      /超过 10 MB/,
+    );
+
+    const notImage = fakeApi({
+      async listBlocks() {
+        return { blocks: [{ block_id: 'img1', block_type: 27, image: { token: 't' } }], hasMore: false };
+      },
+      async downloadMedia() {
+        return { bytes: Buffer.from('not an image'), contentType: 'text/plain' };
+      },
+    });
+    await assert.rejects(
+      () => downloadDocumentImage({ api: notImage, documentId: 'doxcnA', blockId: 'img1', dir: dir.path }),
+      /不是受支持的图片格式/,
+    );
+  });
+});
+
+test('错误文案：图片下载的权限与失效分开说', () => {
+  assert.match(
+    describeDocError(new LarkFailure({ kind: 'other', status: 403 }), 'image'),
+    /docs:document\.media:download/,
+  );
+  assert.match(
+    describeDocError(new LarkFailure({ kind: 'auth', code: 99991672 }), 'image'),
+    /docs:document\.media:download/,
+  );
+  assert.match(
+    describeDocError(new LarkFailure({ kind: 'other', status: 404 }), 'image'),
+    /不存在或已失效/,
   );
 });
