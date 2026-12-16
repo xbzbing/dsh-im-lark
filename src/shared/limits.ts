@@ -49,7 +49,10 @@ export const INLINE_IMAGES_TOTAL_MAX_BYTES = 20 * 1024 * 1024;
 /** 下载入站资源的单次超时（毫秒）：事件处理是异步的，但不能无限挂。 */
 export const DOWNLOAD_TIMEOUT_MS = 30_000;
 
-/** 单张入站图片的字节上限：飞书上传图片本身限 10 MB。 */
+/**
+ * 单张入站图片的字节上限：飞书上传图片本身限 10 MB。
+ * 文档内嵌图片下载（`doc-images.ts`）也复用这个上限，调整时两处一起看。
+ */
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
 /** 单个入站文件的字节上限（核心协议 8 MiB）；更大的文件只报文件名。 */

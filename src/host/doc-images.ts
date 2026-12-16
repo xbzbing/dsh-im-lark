@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { MAX_IMAGE_BYTES } from '../shared/limits.ts';
 import { listAllBlocks } from './docs.ts';
 import type { LarkDocBlock, LarkDocsApi } from './lark/docs.ts';
+import { DownloadTooLarge } from './lark/stream.ts';
 import { extensionOf, sniffImageType } from './media.ts';
 import { writePrivateFile } from './state/files.ts';
 
@@ -57,7 +58,16 @@ export async function downloadDocumentImage(input: {
     throw new Error(`图片块 ${input.blockId} 里没有素材 token，可能已被删除或替换`);
   }
 
-  const media = await input.api.downloadMedia({ token, maxBytes: MAX_IMAGE_BYTES });
+  let media: { bytes: Uint8Array; contentType?: string };
+  try {
+    media = await input.api.downloadMedia({ token, maxBytes: MAX_IMAGE_BYTES });
+  } catch (error) {
+    // 真实端口在读取阶段就按 maxBytes 截断；这里翻成给模型/用户看的图片上限文案。
+    if (error instanceof DownloadTooLarge) {
+      throw new Error(`图片超过 ${Math.round(MAX_IMAGE_BYTES / 1024 / 1024)} MB，未能下载`);
+    }
+    throw error;
+  }
   if (media.bytes.byteLength === 0) throw new Error('下载到的图片是空的');
   if (media.bytes.byteLength > MAX_IMAGE_BYTES) {
     throw new Error(`图片超过 ${Math.round(MAX_IMAGE_BYTES / 1024 / 1024)} MB，未能下载`);

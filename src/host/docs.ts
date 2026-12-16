@@ -422,10 +422,10 @@ export function describeDocError(error: unknown, action: DocAction): string {
     }
     if (action === 'image') {
       if (error.status === 404) {
-        return '图片不存在或已失效（可能已被删除或替换）：重新用 lark_doc_read 的 include_blocks 读取块列表后再下载';
+        return '图片或文档不存在、图片块已失效（可能已被删除或替换），或应用没有该文档的下载权限：先用 lark_doc_read 的 include_blocks 确认块仍存在，再核对文档已把应用加为协作者、分享设置「谁可以创建副本、打印和下载」允许应用下载';
       }
       if (error.status === 400 || error.status === 403 || error.kind === 'forbidden' || error.kind === 'auth') {
-        return '读取文档块或下载图片没有权限：下载需要 docs:document.media:download（或 docs:doc / docs:doc:readonly / drive:drive / drive:drive:readonly 任一），读块需要 docx:document:readonly（或 docx:document），并在开发者后台发布版本；文档还要把应用加为协作者，且在分享设置的「谁可以创建副本、打印和下载」里允许应用下载';
+        return '读取文档块或下载图片被拒绝：可能是应用缺少所需 scope（下载要 docs:document.media:download，或 docs:doc / docs:doc:readonly / drive:drive / drive:drive:readonly 任一；读块要 docx:document:readonly 或 docx:document，并在开发者后台发布版本），也可能是文档没把应用加为协作者、分享设置「谁可以创建副本、打印和下载」未允许应用下载，或接口参数/素材 token 已失效（先用 lark_doc_read 重新取 block_id）；先核对 scope 与文档授权设置再重试';
       }
     }
     if (error.kind === 'forbidden' || error.status === 403) {

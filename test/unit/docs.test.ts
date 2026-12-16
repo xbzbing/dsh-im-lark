@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import { test } from 'node:test';
 
 import {
@@ -14,8 +15,8 @@ import {
   simplifyBlock,
 } from '../../src/host/docs.ts';
 import { downloadDocumentImage } from '../../src/host/doc-images.ts';
-import type { LarkDocBlock, LarkDocsApi } from '../../src/host/lark/docs.ts';
-import { unavailableDocsApi } from '../../src/host/lark/docs.ts';
+import type { LarkDocBlock, LarkDocsApi, SdkDocsClientLike } from '../../src/host/lark/docs.ts';
+import { createSdkLarkDocsApi, unavailableDocsApi } from '../../src/host/lark/docs.ts';
 import { LarkFailure } from '../../src/host/lark/errors.ts';
 import { withTempDir } from './helpers/temp.ts';
 
@@ -365,7 +366,7 @@ test('块摘要：图片块显示为 [图片]', () => {
 
 const PNG_BYTES = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
 
-test('下载文档图片：按 block_id 找图片块，下载后写到工作区 inbox', async () => {
+test('下载文档图片：按 block_id 找图片块，下载后写到工作区 doc-images', async () => {
   await withTempDir(async (dir) => {
     let requestedToken = '';
     const api = fakeApi({
@@ -451,6 +452,43 @@ test('下载文档图片：超过 10 MB 或不是图片格式时拒绝且不落�
   });
 });
 
+test('下载文档图片：真实端口流式超限时给出 10 MB 友好文案并提前停止', async () => {
+  await withTempDir(async (dir) => {
+    let chunks = 0;
+    const realApi = createSdkLarkDocsApi({
+      client: {
+        docx: { v1: {} },
+        wiki: { v2: {} },
+        drive: {
+          v1: {
+            media: {
+              download: async () => ({
+                getReadableStream: () => Readable.from((function* (): Generator<Buffer> {
+                  for (let index = 0; index < 20; index += 1) {
+                    chunks += 1;
+                    yield Buffer.alloc(1024 * 1024);
+                  }
+                })()),
+              }),
+            },
+          },
+        },
+      } as unknown as SdkDocsClientLike,
+    });
+    const api: LarkDocsApi = {
+      ...realApi,
+      async listBlocks() {
+        return { blocks: [{ block_id: 'img1', block_type: 27, image: { token: 'boximg' } }], hasMore: false };
+      },
+    };
+    await assert.rejects(
+      () => downloadDocumentImage({ api, documentId: 'doxcnA', blockId: 'img1', dir: dir.path }),
+      /图片超过 10 MB，未能下载/,
+    );
+    assert.ok(chunks <= 11, `超限即停，不应读完 20 MB（实际 ${chunks} 块）`);
+  });
+});
+
 test('错误文案：图片下载的权限与失效分开说', () => {
   assert.match(
     describeDocError(new LarkFailure({ kind: 'other', status: 403 }), 'image'),
@@ -462,6 +500,6 @@ test('错误文案：图片下载的权限与失效分开说', () => {
   );
   assert.match(
     describeDocError(new LarkFailure({ kind: 'other', status: 404 }), 'image'),
-    /不存在或已失效/,
+    /下载权限/,
   );
 });

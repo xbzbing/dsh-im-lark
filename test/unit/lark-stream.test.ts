@@ -38,3 +38,27 @@ test('下载流：给了上限时在读取过程中就截断', async () => {
     /超过 3 字节上限/,
   );
 });
+
+test('下载流：预中止 signal 只停流，不触发未捕获 error', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  let stream: Readable | undefined;
+  await assert.rejects(
+    () => readDownloadStream({
+      getReadableStream: () => (stream = new Readable({ read() {} })),
+    }, '下载素材', { signal: controller.signal }),
+    /已中止/,
+  );
+  assert.equal(stream?.destroyed, true);
+});
+
+test('下载流：读取中途中止时停止读取并报已中止', async () => {
+  const controller = new AbortController();
+  let stream: Readable | undefined;
+  const pending = readDownloadStream({
+    getReadableStream: () => (stream = new Readable({ read() {} })),
+  }, '下载素材', { signal: controller.signal });
+  controller.abort();
+  await assert.rejects(pending, /已中止/);
+  assert.equal(stream?.destroyed, true);
+});
