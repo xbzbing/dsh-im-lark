@@ -113,8 +113,8 @@ export interface LarkDocsApi {
     pageSize?: number;
     pageToken?: string;
   }): Promise<{ files: LarkDriveFile[]; hasMore: boolean; pageToken?: string }>;
-  /** 下载文档里的素材（图片块等）；`token` 来自块列表里的图片/文件块 token。 */
-  downloadMedia(input: { token: string }): Promise<{ bytes: Uint8Array; contentType?: string }>;
+  /** 下载文档里的素材（图片块等）；`token` 来自块列表里的图片/文件块 token，`maxBytes` 在流读取中提前截断。 */
+  downloadMedia(input: { token: string; maxBytes?: number }): Promise<{ bytes: Uint8Array; contentType?: string }>;
 }
 
 interface RawEnvelope {
@@ -356,14 +356,19 @@ export function createSdkLarkDocsApi(input: {
       };
     },
 
-    async downloadMedia({ token }) {
+    async downloadMedia({ token, maxBytes }) {
+      const abort = new AbortController();
       try {
-        const raw = await withDownloadTimeout(
-          drive.media.download({ path: { file_token: token } }),
+        return await withDownloadTimeout(
+          (async () => {
+            const raw = await drive.media.download({ path: { file_token: token } });
+            // 超时包住整段请求 + 流读取：只拿到响应句柄不算完成，读流卡住同样要能退出。
+            return await readDownloadStream(raw, '下载文档素材', { maxBytes, signal: abort.signal });
+          })(),
           input.downloadTimeoutMs ?? 30_000,
           '下载文档素材',
+          () => abort.abort(),
         );
-        return await readDownloadStream(raw, '下载文档素材');
       } catch (error) {
         // 流式下载在 HTTP 非 2xx 时直接 reject（不走 `unwrap` 的信封），这里统一
         // 收敛成 LarkFailure，调用方才能按状态码区分权限、失效与频控。

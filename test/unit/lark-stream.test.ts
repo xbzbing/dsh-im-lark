@@ -18,3 +18,23 @@ test('下载流：句柄按流读出、直接给字节也能读，空响应报�
 
   await assert.rejects(() => readDownloadStream(null, '下载素材'), /平台返回空响应/);
 });
+
+test('下载流：给了上限时在读取过程中就截断', async () => {
+  let yielded = 0;
+  const stream = Readable.from((function* (): Generator<Buffer> {
+    for (let index = 0; index < 20; index += 1) {
+      yielded += 1;
+      yield Buffer.alloc(3);
+    }
+  })());
+  await assert.rejects(
+    () => readDownloadStream({ getReadableStream: () => stream }, '下载素材', { maxBytes: 8 }),
+    /超过 8 字节上限/,
+  );
+  assert.ok(yielded <= 3);
+
+  await assert.rejects(
+    () => readDownloadStream(Uint8Array.from([1, 2, 3, 4]), '下载素材', { maxBytes: 3 }),
+    /超过 3 字节上限/,
+  );
+});
