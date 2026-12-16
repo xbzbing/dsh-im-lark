@@ -98,9 +98,8 @@ dsh plugin --profile web add file:/绝对路径/dsh-im-lark
      「正在处理」提示会自动降级为不发
    - 云文档（可选，模型工具用）：`docx:document:readonly`、`docx:document:write_only`、
      `docx:document.block:convert`、`wiki:node:read`；要建文档再加 `docx:document`，
-     要删文档再加 `drive:drive`，要把文档分享给主人再加 `docs:permission.member:create`，
-     要下载云文档里的图片再加 `docs:document.media:download`（已有 `docs:doc`、`docs:doc:readonly`、
-     `drive:drive` 或 `drive:drive:readonly` 任一也能调通）。加完权限记得**创建并发布版本**，否则不生效
+     要删文档再加 `drive:drive`，要把文档分享给主人再加 `docs:permission.member:create`。
+     加完权限记得**创建并发布版本**，否则不生效
    - 读取权限列表（面板用）：`application:application:self_manage`。没有它时权限卡片显示读取失败，
      工具退回全量注册，不影响已有收发能力
 4. **事件与回调**：
@@ -138,7 +137,7 @@ dsh plugin --profile web add file:/绝对路径/dsh-im-lark
 
 ## 模型工具
 
-六个云文档工具 + 三个私聊发送工具 + 一个群发工具 + 一个群成员工具 + 一个撤回工具，Web 会话与 IM 会话里的 agent 都能直接调用（是否注册取决于应用 scope，见下方权限说明）：
+五个云文档工具 + 三个私聊发送工具 + 一个群发工具 + 一个群成员工具 + 一个撤回工具，Web 会话与 IM 会话里的 agent 都能直接调用（是否注册取决于应用 scope，见下方权限说明）：
 
 | 工具 | 作用 |
 | --- | --- |
@@ -149,7 +148,6 @@ dsh plugin --profile web add file:/绝对路径/dsh-im-lark
 | `lark_recall_message` | 撤回机器人已发到飞书的消息（卡片、图片、文件）；不传 `messageId` 时只列出最近发出（最多 10 条）；只认 `sent-messages.json` 登记的本插件进程消息，撤回时限以企业管理员配置为准（默认 24 小时） |
 | `lark_chat_members` | 不传 `chatId` 时列出机器人所在的群；传 `chatId` 时返回群里的用户与机器人（机器人带 `app_id` 与 `open_id`） |
 | `lark_doc_read` | 按文档链接或 token 读已授权云文档的标题与纯文本（含知识库中的新版在线文档）；`include_blocks` 时附带块列表与 `block_id` |
-| `lark_doc_download_image` | 下载云文档里一张内嵌图片（图片块）到工作区 `inbox/doc-<document_id>/`，返回本地路径；先用 `lark_doc_read` 的 `include_blocks` 取 `block_id`（块列表里显示为 `[图片]`），支持 png/jpg/webp/gif、单张 ≤10 MB |
 | `lark_doc_create` | 新建飞书云文档并写入 Markdown，然后尝试把主人加为协作者 |
 | `lark_doc_append` | 向已有云文档末尾追加 Markdown |
 | `lark_doc_update` | 替换云文档中一个文本块的文字（先用 `lark_doc_read` 取 `block_id`） |
@@ -170,7 +168,6 @@ dsh plugin --profile web add file:/绝对路径/dsh-im-lark
 失败只给警告）；读主人已有的文档，则需要所有者在文档「… → 更多 → 添加文档应用」里把应用加进去。
 读 `/wiki/` 链接还需要 `wiki:node:read`（或 `wiki:wiki:readonly`），且节点必须指向新版在线文档；读取正文不等于管理知识库空间或节点。
 `lark_doc_read` 的纯文本截断到 20,000 字符，块列表最多 500 条。
-块列表里的图片块显示为 `[图片]`，不返回素材 token；要取图片本身用 `lark_doc_download_image`，它按 `block_id` 现查 token 再下载，并保存在会话工作区的 `inbox/doc-<document_id>/<block_id>.<后缀>`（重复下载覆盖同一文件）。下载需要应用具备 `docs:document.media:download`（或 `docs:doc` / `docs:doc:readonly` / `drive:drive` / `drive:drive:readonly` 任一），且文档已把应用加为协作者并允许下载（分享设置「谁可以创建副本、打印和下载」）；文档禁止下载时即使 scope 齐全也取不到。该下载链路尚未在真实租户验证。
 
 工具不是无条件全部注册：绑定后插件读取应用权限，只注册 scope 满足条件的工具（只统计 tenant token 能用的
 scope，user-only 的不算已授权）；读取失败时保留全量
@@ -178,7 +175,7 @@ scope，user-only 的不算已授权）；读取失败时保留全量
 相关的 scope（按「聊天」「云文档」分组），以及已启用的工具；改完权限后可以点「刷新权限」立即重读。
 其他类别的 scope 不在这张卡片里展示。
 
-> 这十二个工具已注册并有单元测试覆盖（其中 `lark_doc_download_image` 尚未做真机验证）。2026-12-02 已在真实租户验收：Markdown 卡片、图片、文件三条
+> 这十一个工具已注册并有单元测试覆盖。2026-12-02 已在真实租户验收：Markdown 卡片、图片、文件三条
 > 发送链路成功；文档的建、读、追加、改块、删除五条链路成功，测试文档已清理。2026-12-10 补验
 > 图片发送后撤回（接口复核已删除）、群成员分桶读取与卡片 @ 渲染。权限读取失败时仍按全量工具兜底。
 
@@ -192,7 +189,6 @@ scope，user-only 的不算已授权）；读取失败时保留全量
 | 创建报告 | 「把刚才的分析整理成飞书文档《排查报告》，写入 Markdown 正文，并尝试分享给我。」 |
 | 追加记录 | 「把这段进展以 Markdown 追加到 `<飞书文档链接>` 末尾，保留原有内容。」 |
 | 定向改块 | 「先读取 `<飞书文档链接>` 的块列表，把包含‘待确认’的那个文本块替换为‘已确认’，其他块不要动。」 |
-| 取文档图片 | 「读取 `<飞书文档链接>` 的块列表，把其中的图片下载到工作区并把本地路径告诉我。」 |
 | 清理测试文档 | 「删除刚才由本插件创建并登记的测试文档 `<飞书文档链接>`，不要删除其他文档。」 |
 | 发送摘要 | 「把这份摘要作为 Markdown 卡片发到我的飞书私聊，标题用‘排查结论’。」 |
 | 发送本机产物 | 「把本机图片 `<图片绝对路径>` 和文件 `<文件绝对路径>` 发到我的飞书私聊。」 |

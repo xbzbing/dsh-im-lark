@@ -22,7 +22,7 @@
 
 单个源文件超过约 500 行就该拆。当前分层就是按这个切的：
 
-- `lark/`（`types` `errors` `envelope` `api` `connection` `sdk`）：平台适配，只认飞书概念（`envelope` 是响应解包：兼容剥壳/未剥两种形状、字符串错误码归一、缺 `data` 直接报错、信封套信封报层数不对）
+- `lark/`（`types` `errors` `envelope` `api` `connection` `sdk` `stream`）：平台适配，只认飞书概念（`envelope` 是响应解包：兼容剥壳/未剥两种形状、字符串错误码归一、缺 `data` 直接报错、信封套信封报层数不对；`stream` 是消息资源与文档素材共用的流式下载读取/超时）
 - `lark/` 的扩展端口：`docs.ts`（云文档读写）、`app-info.ts`（应用权限读取）、`slash-commands.ts`（应用级 `/` 指令面板的 OpenAPI）
 - `slash-panel.ts` / `panel-runner.ts`：`/` 面板的清单与同步编排（模式化清单、删重建、限速、单飞）
 - `bot-identity.ts` / `routing.ts`：机器人 open_id 的按应用登记、核心/独立两种模式的路由接线
@@ -30,9 +30,9 @@
 - `outbound.ts`：消息出去，纯转换 + 限速
 - `cards.ts`：卡片 JSON 构造与 PATCH 节流（题干/选项的文字形态在 `question-text.ts`）
 - `bridge.ts`：`my-superagent/v1` 的 provider / handle 实现（降级文本与回执错误辅助在 `bridge-text.ts`）
-- `media.ts`：媒体类型 → 文件后缀，入站与出站共用
-- `agent-tools.ts` / `agent-tool-chat.ts` / `agent-tool-recall.ts` / `agent-tool-helpers.ts` / `agent-tool-sync.ts` / `permissions.ts`：模型工具定义（群与群成员工具在 chat，撤回工具在 recall，参数/schema 小工具在 helpers，避免循环 import）、按应用 scope 注册与重注册
-- `docs.ts` / `state/docs.ts`：文档 URL 解析与块操作、可删除文档的登记表
+- `media.ts`：媒体类型 → 文件后缀与图片格式嗅探，入站、出站与文档图片共用
+- `agent-tools.ts` / `agent-tool-chat.ts` / `agent-tool-recall.ts` / `agent-tool-doc-image.ts` / `agent-tool-helpers.ts` / `agent-tool-sync.ts` / `permissions.ts`：模型工具定义（群与群成员工具在 chat，撤回工具在 recall，文档图片下载在 doc-image，参数/schema 小工具在 helpers，避免循环 import）、按应用 scope 注册与重注册
+- `docs.ts` / `doc-images.ts` / `state/docs.ts`：文档 URL 解析与块操作、内嵌图片下载编排、可删除文档的登记表
 - `state/sent.ts`：已发消息登记表（撤回边界；出站链路每发一条登记一条，撤回前先查表）
 - `local-file.ts`：本机文件读取，先按大小/类型拦一道
 - `inline-images.ts` / `markdown.ts`：正文里的本地图片上传并原位换成 `image_key`；围栏与行内单元判定（`outbound.ts` 的分条共用）
@@ -40,7 +40,7 @@
 - `standalone.ts`：独立会话与命令分发（解析在 `standalone-command.ts`，`/sessions` 编排在 `standalone-sessions.ts`，`/send` 与 `/queue` 编排在 `standalone-send.ts`，`/switch` 编排在 `standalone-switch.ts`，`/models` 与 `/model` 在 `standalone-models.ts`，状态文案在 `standalone-status.ts`，公共类型在 `standalone-types.ts`）
 - `session-list.ts` / `session-watch.ts`：`/sessions` 的列表与序号、`/send` 等一轮回答
 - `reactions.ts` / `done-align.ts`：表情反馈的取值与「哪条消息答完了」的对齐
-- `workspaces.ts`：宿主工作区解析（独立模式默认工作区、入站附件落点）
+- `workspaces.ts`：宿主工作区解析（独立模式默认工作区、入站附件落点、`workingDirectory` 服务的会话当前目录）
 - `panel-*.ts`：面板 RPC 与 React（权限卡片在 `panel-permissions.ts`）
 
 新增能力先想清楚落在哪一层，别往 `index.ts` 里堆。
