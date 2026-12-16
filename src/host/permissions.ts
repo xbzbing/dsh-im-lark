@@ -21,6 +21,7 @@ export const AGENT_TOOL_NAMES = [
   'lark_recall_message',
   'lark_chat_members',
   'lark_doc_read',
+  'lark_doc_download_image',
   'lark_doc_create',
   'lark_doc_append',
   'lark_doc_update',
@@ -84,6 +85,13 @@ const TOOL_SCOPES: Readonly<Record<AgentToolName, readonly (readonly string[])[]
   // 把它写进「与」会让只有 docx 读权限的应用永远注册不到这个工具（ADR-0013）。
   // 缺 wiki scope 时由调用期的错误文案提示。
   lark_doc_read: [['docx:document:readonly', 'docx:document']],
+  // 下载图片要先读块拿素材 token（docx 读），再调 drive 素材下载（任一即可）。
+  // 下载 scope 不写进 lark_doc_read 的判定：只有读权限时读工具照常可用，
+  // 只是不注册下载工具（ADR-0013）。
+  lark_doc_download_image: [
+    ['docx:document:readonly', 'docx:document'],
+    ['docs:document.media:download', 'docs:doc', 'docs:doc:readonly', 'drive:drive', 'drive:drive:readonly'],
+  ],
   lark_doc_create: [['docx:document', 'docx:document:create'], ['docx:document.block:convert']],
   lark_doc_append: [['docx:document:write_only', 'docx:document'], ['docx:document.block:convert']],
   lark_doc_update: [['docx:document:write_only', 'docx:document']],

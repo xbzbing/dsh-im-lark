@@ -455,6 +455,7 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
       owners,
       docs: documents,
       sent: sentMessages,
+      docImageDir: () => workspaces.pathOf(settings.current.directWorkspaceId),
       logger,
       permissions,
     });

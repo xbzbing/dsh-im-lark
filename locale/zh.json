@@ -90,6 +90,7 @@
   "permissions.tool.lark_recall_message": "撤回消息",
   "permissions.tool.lark_chat_members": "群成员",
   "permissions.tool.lark_doc_read": "读文档",
+  "permissions.tool.lark_doc_download_image": "下载文档图片",
   "permissions.tool.lark_doc_create": "建文档",
   "permissions.tool.lark_doc_append": "追加文档",
   "permissions.tool.lark_doc_update": "改文档块",

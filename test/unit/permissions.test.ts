@@ -39,7 +39,7 @@ test('权限：全量 scope 启用全部工具；缺关键 scope 时只去掉对
   );
   assert.deepEqual(
     allowedTools(ALL_SCOPES.filter((item) => item !== 'docx:document.block:convert')),
-    ['lark_send_message', 'lark_send_image', 'lark_send_file', 'lark_send_group_message', 'lark_recall_message', 'lark_chat_members', 'lark_doc_read', 'lark_doc_update', 'lark_doc_delete'],
+    ['lark_send_message', 'lark_send_image', 'lark_send_file', 'lark_send_group_message', 'lark_recall_message', 'lark_chat_members', 'lark_doc_read', 'lark_doc_download_image', 'lark_doc_update', 'lark_doc_delete'],
   );
   assert.deepEqual(
     allowedTools(ALL_SCOPES.filter((item) => item !== 'wiki:node:read')),
@@ -52,6 +52,23 @@ test('权限：全量 scope 启用全部工具；缺关键 scope 时只去掉对
 test('权限：只有 docx 读 scope 也能注册 lark_doc_read（wiki 链接在调用期提示）', () => {
   assert.deepEqual(allowedTools(['docx:document:readonly']), ['lark_doc_read']);
   assert.deepEqual(allowedTools(['wiki:node:read']), [], '只有 wiki scope 读不了 docx');
+});
+
+test('权限：下载文档图片要 docx 读 + 下载 scope 任一；不缺读工具', () => {
+  assert.deepEqual(allowedTools(['docs:document.media:download']), [], '只有下载 scope 读不了块，拿不到 token');
+  for (const scope of ['docs:document.media:download', 'docs:doc', 'docs:doc:readonly', 'drive:drive', 'drive:drive:readonly']) {
+    const tools = allowedTools(['docx:document:readonly', scope]);
+    assert.ok(tools.includes('lark_doc_read'), `${scope}: 读工具仍应注册`);
+    assert.ok(tools.includes('lark_doc_download_image'), `${scope} 也应让下载工具注册`);
+  }
+  assert.deepEqual(
+    allowedTools(['docx:document:readonly', 'docs:document.media:download']),
+    ['lark_doc_read', 'lark_doc_download_image'],
+  );
+  assert.deepEqual(
+    allowedTools(['docx:document', 'docs:document.media:download']),
+    ['lark_doc_read', 'lark_doc_download_image', 'lark_doc_update'],
+  );
 });
 
 test('权限：撤回工具按官方「任一权限」判定（im:message / im:message:recall / send_as_bot）', () => {
