@@ -124,7 +124,7 @@ Items editable in the panel are written to `$DSH_HOME/.dsh-im-lark/config.json` 
 
 ## Model tools
 
-Five cloud-document tools, three DM send tools, one group-send tool, one chat-member tool and one recall tool are available to agents in both Web and IM sessions (registration depends on the app scopes; see the permission notes below):
+Five cloud-document tools, three DM send tools, one group-send tool, one chat-member tool and one recall tool (this table lists only the eleven verified on a real tenant; the code's new `lark_doc_download_image` is not yet verified and will be added after verification) are available to agents in both Web and IM sessions (registration depends on the app scopes; see the permission notes below):
 
 | Tool | Effect |
 | --- | --- |
@@ -171,6 +171,7 @@ categories are not shown in this card.
 > on a scratch document, which was then cleaned up. On 2026-12-10 an image was sent and then recalled
 > (the API confirmed deletion), group members were read with users/bots split, and card @ mentions were
 > verified to render. If reading permissions fails, the full tool set is still used as a fallback.
+> The code also registers `lark_doc_download_image` (download images embedded in cloud documents); it has not yet been verified on a real tenant and will be added to this table and the permission notes after verification.
 
 ### Natural-language examples
 
