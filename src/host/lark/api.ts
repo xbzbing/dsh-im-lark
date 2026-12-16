@@ -9,6 +9,7 @@
 
 import { LarkFailure as Failure, failureOfCode } from './errors.ts';
 import type { LarkLogger } from './connection.ts';
+import { readDownloadStream, withDownloadTimeout } from './stream.ts';
 import type {
   LarkCardAction,
   LarkDomain,
@@ -251,7 +252,7 @@ export function createSdkLarkApi(options: SdkApiOptions): LarkApi {
 
     async downloadResource({ messageId, fileKey, type }) {
       const timeoutMs = options.downloadTimeoutMs ?? 30_000;
-      const raw = await withTimeout(
+      const raw = await withDownloadTimeout(
         client.im.v1.messageResource.get({
           params: { type },
           path: { message_id: messageId, file_key: fileKey },
@@ -261,61 +262,10 @@ export function createSdkLarkApi(options: SdkApiOptions): LarkApi {
       );
       // SDK 在流式下载时返回带 `writeFile`/`getReadableStream` 的句柄；二进制的
       // 读取方式随版本不同，这里两种都认：能直接拿到流就整段读出，拿到 buffer 就直接用。
-      const bytes = await readStreamLike(raw);
+      const bytes = await readDownloadStream(raw, '下载资源');
       return { bytes: bytes.bytes, contentType: bytes.contentType };
     },
   };
-}
-
-/** 带超时的 Promise：超时抛 `network`，让调用方按可重试处理。 */
-async function withTimeout<T>(work: Promise<T>, timeoutMs: number, operation: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      work,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          reject(new Failure({ kind: 'network', message: `${operation}：超时 ${timeoutMs}ms` }));
-        }, timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
-}
-
-interface StreamLike {
-  getReadableStream?: () => NodeJS.ReadableStream;
-  writeFile?: (path: string) => Promise<unknown>;
-  headers?: Record<string, string>;
-}
-
-/** 把 SDK 的下载结果读成字节。 */
-async function readStreamLike(raw: unknown): Promise<LarkResource & { contentType?: string }> {
-  if (raw === null || raw === undefined) {
-    throw new Failure({ kind: 'other', message: '下载资源：平台返回空响应' });
-  }
-  if (raw instanceof Uint8Array) return { bytes: raw };
-  if (raw instanceof ArrayBuffer) return { bytes: new Uint8Array(raw) };
-
-  const value = raw as StreamLike & { [key: string]: unknown };
-  const contentType = value.headers?.['content-type'];
-
-  if (typeof value.getReadableStream === 'function') {
-    const stream = value.getReadableStream();
-    const chunks: Uint8Array[] = [];
-    for await (const chunk of stream as AsyncIterable<Uint8Array | string>) {
-      chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
-    }
-    return { bytes: Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))), contentType };
-  }
-
-  // 有些版本把内容直接挂在 `data` 上。
-  const inner = value.data;
-  if (inner instanceof Uint8Array) return { bytes: inner, contentType };
-  if (inner instanceof ArrayBuffer) return { bytes: new Uint8Array(inner), contentType };
-
-  throw new Failure({ kind: 'other', message: '下载资源：无法读取响应体' });
 }
 
 /** 从 SDK 抛出的错误里拿到可用于面板展示的一句话（已脱敏：不含 token）。 */
