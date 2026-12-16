@@ -278,7 +278,7 @@ export async function deleteDocument(input: { api: LarkDocsApi; documentId: stri
 }
 
 /** 读取所有块，最多 500 个；超出时标记 truncated，不无限拉。 */
-async function listAllBlocks(
+export async function listAllBlocks(
   api: LarkDocsApi,
   documentId: string,
   maxBlocks = 500,
@@ -340,6 +340,8 @@ export function simplifyBlock(block: LarkDocBlock): { blockId: string; blockType
     text = `> ${text}`;
   } else if (block.block_type === 17) {
     text = `${objectOf(content?.style)?.done === true ? '- [x]' : '- [ ]'} ${text}`;
+  } else if (block.block_type === 27) {
+    text = '[图片]';
   }
 
   return { blockId: block.block_id ?? '', blockType: block.block_type, text };
@@ -390,7 +392,7 @@ async function findFileUrl(api: LarkDocsApi, documentId: string, folderToken: st
   }
 }
 
-export type DocAction = 'read' | 'create' | 'append' | 'update' | 'delete' | 'share';
+export type DocAction = 'read' | 'create' | 'append' | 'update' | 'delete' | 'share' | 'image';
 
 /** 平台错误 → 可操作的提示；不把 App Secret 或原始堆栈带出去。 */
 export function describeDocError(error: unknown, action: DocAction): string {
@@ -417,6 +419,14 @@ export function describeDocError(error: unknown, action: DocAction): string {
         return '云文档接口触发频控，稍后重试';
       default:
         break;
+    }
+    if (action === 'image') {
+      if (error.status === 404) {
+        return '图片或文档不存在、图片块已失效（可能已被删除或替换），或应用没有该文档的下载权限：先用 lark_doc_read 的 include_blocks 确认块仍存在，再核对文档已把应用加为协作者、分享设置「谁可以创建副本、打印和下载」允许应用下载';
+      }
+      if (error.status === 400 || error.status === 403 || error.kind === 'forbidden' || error.kind === 'auth') {
+        return '读取文档块或下载图片被拒绝：可能是应用缺少所需 scope（下载要 docs:document.media:download，或 docs:doc / docs:doc:readonly / drive:drive / drive:drive:readonly 任一；读块要 docx:document:readonly 或 docx:document，并在开发者后台发布版本），也可能是文档没把应用加为协作者、分享设置「谁可以创建副本、打印和下载」未允许应用下载，或接口参数/素材 token 已失效（先用 lark_doc_read 重新取 block_id）；先核对 scope 与文档授权设置再重试';
+      }
     }
     if (error.kind === 'forbidden' || error.status === 403) {
       if (action === 'create') return '应用没有创建文档权限：需要 docx:document 或 docx:document:create，并在开发者后台发布版本';

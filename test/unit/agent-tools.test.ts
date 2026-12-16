@@ -9,6 +9,7 @@ import type { AgentToolDefinition } from '../../src/host/agent-tools.ts';
 import { normalizePluginConfig } from '../../src/host/config.ts';
 import type { LarkDocsApi } from '../../src/host/lark/docs.ts';
 import { unavailableDocsApi } from '../../src/host/lark/docs.ts';
+import { LarkFailure } from '../../src/host/lark/errors.ts';
 import type { LarkStack } from '../../src/host/stack.ts';
 import { DocumentStore } from '../../src/host/state/docs.ts';
 import { SentMessageStore } from '../../src/host/state/sent.ts';
@@ -61,6 +62,8 @@ function deps(input: {
   sent?: SentMessageStore;
   config?: ReturnType<typeof normalizePluginConfig>;
   tools?: Parameters<typeof registerAgentTools>[0]['tools'];
+  docImageDir?: () => string;
+  sessionWorkspace?: (agent: unknown) => string | undefined;
 }) {
   return {
     registry: input.registry,
@@ -70,11 +73,13 @@ function deps(input: {
     docs: input.docs,
     // 不传时给一个不会被写到的登记表：只有撤回用例会写，且都会显式传入自己的。
     sent: input.sent ?? new SentMessageStore({ dataDir: join(tmpdir(), `dsh-im-lark-sent-${process.pid}-${Math.random().toString(36).slice(2)}`) }),
+    ...(input.docImageDir === undefined ? {} : { docImageDir: input.docImageDir }),
+    ...(input.sessionWorkspace === undefined ? {} : { sessionWorkspace: input.sessionWorkspace }),
     ...(input.tools === undefined ? {} : { tools: input.tools }),
   };
 }
 
-test('工具：默认注册 11 个；agentTools=false 时不注册', async () => {
+test('工具：默认注册 12 个；agentTools=false 时不注册', async () => {
   await withTempDir(async (dir) => {
     const registry = captureRegistry();
     const docs = new DocumentStore({ dataDir: dir.path });
@@ -91,6 +96,7 @@ test('工具：默认注册 11 个；agentTools=false 时不注册', async () =>
       'lark_recall_message',
       'lark_chat_members',
       'lark_doc_read',
+      'lark_doc_download_image',
       'lark_doc_create',
       'lark_doc_append',
       'lark_doc_update',
@@ -368,6 +374,100 @@ test('读文档：URL 解析后走文档端口', async () => {
     assert.equal(result.documentId, 'doxcnA');
     assert.equal(result.url, 'https://x.feishu.cn/docx/doxcnA');
     assert.equal(result.text, '正文');
+  });
+});
+
+test('下载文档图片：优先落到会话工作区，没有会话目录时退回插件工作区', async () => {
+  await withTempDir(async (dir) => {
+    const registry = captureRegistry();
+    const docs = new DocumentStore({ dataDir: dir.at('state') });
+    let downloadCalls = 0;
+    registerAgentTools(deps({
+      registry,
+      stack: fakeStack(docsApi({
+        async listBlocks() {
+          return { blocks: [{ block_id: 'img1', block_type: 27, image: { token: 'boximg' } }], hasMore: false };
+        },
+        async downloadMedia() {
+          downloadCalls += 1;
+          return { bytes: Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 1]), contentType: 'image/png' };
+        },
+      })),
+      docs,
+      docImageDir: () => dir.at('fallback'),
+    }));
+    const tool = registry.tools.find((item) => item.name === 'lark_doc_download_image')!;
+
+    const fromSession = await tool.execute(
+      { document: 'doxcnA', block_id: 'img1' },
+      { signal: new AbortController().signal, agent: { session: { header: { cwd: dir.at('session') } } } },
+    ) as { documentId: string; path: string; mediaType: string; bytes: number };
+    assert.equal(fromSession.documentId, 'doxcnA');
+    assert.equal(fromSession.path, join(dir.at('session'), 'doc-images', 'doxcnA', 'img1.png'));
+    assert.equal(fromSession.mediaType, 'image/png');
+    assert.equal(fromSession.bytes, 5);
+
+    const fromFallback = await tool.execute(
+      { document: 'https://x.feishu.cn/docx/doxcnA', block_id: 'img1' },
+      { signal: new AbortController().signal },
+    ) as { path: string };
+    assert.equal(fromFallback.path, join(dir.at('fallback'), 'doc-images', 'doxcnA', 'img1.png'));
+    assert.equal(downloadCalls, 2);
+  });
+});
+
+test('下载文档图片：宿主工作目录服务优先于 session.header.cwd', async () => {
+  await withTempDir(async (dir) => {
+    const registry = captureRegistry();
+    const docs = new DocumentStore({ dataDir: dir.at('state') });
+    registerAgentTools(deps({
+      registry,
+      stack: fakeStack(docsApi({
+        async listBlocks() {
+          return { blocks: [{ block_id: 'img1', block_type: 27, image: { token: 'boximg' } }], hasMore: false };
+        },
+        async downloadMedia() {
+          return { bytes: Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 1]), contentType: 'image/png' };
+        },
+      })),
+      docs,
+      sessionWorkspace: () => dir.at('service'),
+      docImageDir: () => dir.at('fallback'),
+    }));
+    const tool = registry.tools.find((item) => item.name === 'lark_doc_download_image')!;
+    const result = await tool.execute(
+      { document: 'doxcnA', block_id: 'img1' },
+      { signal: new AbortController().signal, agent: { session: { header: { cwd: dir.at('session') } } } },
+    ) as { path: string };
+    assert.equal(result.path, join(dir.at('service'), 'doc-images', 'doxcnA', 'img1.png'));
+  });
+});
+
+test('下载文档图片：平台权限错误翻成带 scope 的提示', async () => {
+  await withTempDir(async (dir) => {
+    const registry = captureRegistry();
+    const docs = new DocumentStore({ dataDir: dir.at('state') });
+    registerAgentTools(deps({
+      registry,
+      stack: fakeStack(docsApi({
+        async listBlocks() {
+          return { blocks: [{ block_id: 'img1', block_type: 27, image: { token: 'boximg' } }], hasMore: false };
+        },
+        async downloadMedia() {
+          throw new LarkFailure({ kind: 'other', status: 403 });
+        },
+      })),
+      docs,
+      docImageDir: () => dir.path,
+    }));
+    const tool = registry.tools.find((item) => item.name === 'lark_doc_download_image')!;
+    await assert.rejects(
+      () => tool.execute(
+        { document: 'doxcnA', block_id: 'img1' },
+        { signal: new AbortController().signal },
+      ),
+      /docs:document\.media:download/,
+    );
   });
 });
 

@@ -24,7 +24,7 @@ import { registerPanelRpc } from './panel-host.ts';
 import { registerApp, sdkFactories } from './lark/sdk.ts';
 import { AppRegistration } from './registration.ts';
 import type { LarkCredentials } from './lark/types.ts';
-import type { BridgeHealth, MySuperagentService } from './protocol.ts';
+import type { MySuperagentService } from './protocol.ts';
 import { LarkRuntime } from './runtime.ts';
 import type { RuntimeStatus } from './runtime.ts';
 import { createLarkStack } from './stack.ts';
@@ -49,7 +49,9 @@ import type { QuestionNext, QuestionRequest } from './questions.ts';
 import type { ApprovalNext } from './approvals.ts';
 import type { ApprovalRequest } from './reminder-text.ts';
 import { Workspaces } from './workspaces.ts';
-import type { WorkspaceRegistry } from './workspaces.ts';
+import { sessionDirectoryOf } from './workspaces.ts';
+import type { SessionWorkingDirectoryLike, WorkspaceRegistry } from './workspaces.ts';
+import { bridgeHealth, sameApp, tailOf } from './wiring.ts';
 
 export type { PluginConfig, PluginContext };
 export type { RuntimeStatus };
@@ -96,6 +98,8 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
   let controller: StandaloneController | null = null;
   /** 宿主模型目录：`/models` 与 `/model` 用；宿主没有 `llm` 服务时为 null。 */
   let llmCatalog: ModelCatalog | null = null;
+  /** 宿主工作目录服务：取会话当前目录，宿主移动过工作区时也以它为准。 */
+  let sessionWorkingDirectory: SessionWorkingDirectoryLike | null = null;
   /** 机器人自己的 open_id：@ 提及要靠它区分「@机器人」与「@别人」。 */
   const botIdentity = new BotIdentity();
   /** 上一次「接入飞书」开关；null = 还没收到设置（load 前读 current 会抛错）。 */
@@ -372,6 +376,15 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
     }, 'dsh-im-lark: 解挂工作区');
   });
 
+  // 会话当前目录：宿主可能把会话从创建目录移走，优先读工作目录服务。
+  injectOptional(ctx, 'workingDirectory', (scope) => {
+    const injected = (scope.workingDirectory as SessionWorkingDirectoryLike | undefined) ?? null;
+    sessionWorkingDirectory = injected;
+    scope.effect?.(() => () => {
+      if (sessionWorkingDirectory === injected) sessionWorkingDirectory = null;
+    }, 'dsh-im-lark: 解挂工作目录');
+  });
+
   // 所有会话的事件都要收到：独立模式只处理自己绑定的那个，其余忽略。
   if (typeof ctx.on === 'function') {
     ctx.on(
@@ -455,6 +468,8 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
       owners,
       docs: documents,
       sent: sentMessages,
+      sessionWorkspace: (agent) => sessionDirectoryOf(sessionWorkingDirectory, agent),
+      docImageDir: () => workspaces.pathOf(settings.current.directWorkspaceId),
       logger,
       permissions,
     });
@@ -479,28 +494,4 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
   });
 
   logger.info?.(`飞书桥已加载（连接状态：${runtime.status().connection.state}）`);
-}
-
-/** App ID 尾号：建会话标题用，避免把完整 id 写进会话名。 */
-function tailOf(appId: string): string {
-  return appId.length > 6 ? appId.slice(-6) : appId;
-}
-
-function sameApp(a: LarkCredentials, b: LarkCredentials): boolean {
-  return a.appId === b.appId && a.appSecret === b.appSecret && a.domain === b.domain;
-}
-
-/** 连接状态 → 核心可理解的健康度：断线时别让核心继续排队。 */
-function bridgeHealth(state: string): BridgeHealth {
-  switch (state) {
-    case 'connected':
-      return { state: 'ok' };
-    case 'failed':
-      return { state: 'down', code: 'network', reason: '飞书长连接已断开' };
-    case 'connecting':
-    case 'reconnecting':
-      return { state: 'degraded', code: 'network', reason: '飞书长连接正在重连' };
-    default:
-      return { state: 'down', code: 'other', reason: '飞书长连接未启动' };
-  }
 }

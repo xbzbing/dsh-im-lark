@@ -8,7 +8,8 @@
  * 避免每次平台加字段都要改类型。
  */
 
-import { LarkFailure, failureOfCode } from './errors.ts';
+import { LarkFailure, failureOfCode, toLarkFailure } from './errors.ts';
+import { readDownloadStream, withDownloadTimeout } from './stream.ts';
 
 /** SDK 的文档客户端只用到这些动作，其余按 `unknown` 收着。 */
 export interface SdkDocsClientLike {
@@ -37,6 +38,9 @@ export interface SdkDocsClientLike {
       };
       permissionMember: {
         create(payload: unknown): Promise<unknown>;
+      };
+      media: {
+        download(payload: unknown): Promise<unknown>;
       };
     };
   };
@@ -109,6 +113,8 @@ export interface LarkDocsApi {
     pageSize?: number;
     pageToken?: string;
   }): Promise<{ files: LarkDriveFile[]; hasMore: boolean; pageToken?: string }>;
+  /** 下载文档里的素材（图片块等）；`token` 来自块列表里的图片/文件块 token，`maxBytes` 在流读取中提前截断。 */
+  downloadMedia(input: { token: string; maxBytes?: number }): Promise<{ bytes: Uint8Array; contentType?: string }>;
 }
 
 interface RawEnvelope {
@@ -172,7 +178,11 @@ function blocksOf(value: unknown): LarkDocBlock[] {
     }));
 }
 
-export function createSdkLarkDocsApi(input: { client: SdkDocsClientLike }): LarkDocsApi {
+export function createSdkLarkDocsApi(input: {
+  client: SdkDocsClientLike;
+  /** 单次下载素材的超时；默认 30 秒。 */
+  downloadTimeoutMs?: number;
+}): LarkDocsApi {
   const { client } = input;
   const docx = client.docx.v1;
   const drive = client.drive.v1;
@@ -345,6 +355,26 @@ export function createSdkLarkDocsApi(input: { client: SdkDocsClientLike }): Lark
         ...(stringOf(data.next_page_token) === undefined ? {} : { pageToken: stringOf(data.next_page_token) }),
       };
     },
+
+    async downloadMedia({ token, maxBytes }) {
+      const abort = new AbortController();
+      try {
+        return await withDownloadTimeout(
+          (async () => {
+            const raw = await drive.media.download({ path: { file_token: token } });
+            // 超时包住整段请求 + 流读取：只拿到响应句柄不算完成，读流卡住同样要能退出。
+            return await readDownloadStream(raw, '下载文档素材', { maxBytes, signal: abort.signal });
+          })(),
+          input.downloadTimeoutMs ?? 30_000,
+          '下载文档素材',
+          () => abort.abort(),
+        );
+      } catch (error) {
+        // 流式下载在 HTTP 非 2xx 时直接 reject（不走 `unwrap` 的信封），这里统一
+        // 收敛成 LarkFailure，调用方才能按状态码区分权限、失效与频控。
+        throw toLarkFailure(error);
+      }
+    },
   };
 }
 
@@ -365,5 +395,6 @@ export function unavailableDocsApi(reason = '文档 API 未装配'): LarkDocsApi
     addCollaborator: fail,
     resolveWikiNode: fail,
     listFiles: fail,
+    downloadMedia: fail,
   };
 }

@@ -90,6 +90,7 @@
   "permissions.tool.lark_recall_message": "Recall message",
   "permissions.tool.lark_chat_members": "Chat members",
   "permissions.tool.lark_doc_read": "Read doc",
+  "permissions.tool.lark_doc_download_image": "Download doc image",
   "permissions.tool.lark_doc_create": "Create doc",
   "permissions.tool.lark_doc_append": "Append doc",
   "permissions.tool.lark_doc_update": "Update block",

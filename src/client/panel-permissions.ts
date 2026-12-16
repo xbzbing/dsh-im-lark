@@ -31,6 +31,7 @@ export const TOOL_LABELS: Readonly<Record<string, LarkKey>> = Object.freeze({
   lark_recall_message: 'permissions.tool.lark_recall_message',
   lark_chat_members: 'permissions.tool.lark_chat_members',
   lark_doc_read: 'permissions.tool.lark_doc_read',
+  lark_doc_download_image: 'permissions.tool.lark_doc_download_image',
   lark_doc_create: 'permissions.tool.lark_doc_create',
   lark_doc_append: 'permissions.tool.lark_doc_append',
   lark_doc_update: 'permissions.tool.lark_doc_update',

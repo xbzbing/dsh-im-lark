@@ -31,9 +31,16 @@ import type { SentMessageStore } from './state/sent.ts';
 import type { PluginLogger } from './host-context.ts';
 import { denyOptions, objectSchema, optionalBoolean, optionalString, requireString, stackOf } from './agent-tool-helpers.ts';
 import { chatMembersTool, sendGroupMessageTool } from './agent-tool-chat.ts';
+import { docDownloadImageTool } from './agent-tool-doc-image.ts';
 import { recallMessageTool } from './agent-tool-recall.ts';
 import { inlineLocalImages } from './inline-images.ts';
 import { readLocalFile } from './local-file.ts';
+
+/** 工具执行上下文：宿主传入的 ToolRunContext；这里只用到信号与会话工作目录。 */
+export interface AgentToolExec {
+  signal: AbortSignal;
+  agent?: { session?: { header?: { cwd?: string } } };
+}
 
 export interface AgentToolDefinition {
   readonly name: string;
@@ -43,7 +50,7 @@ export interface AgentToolDefinition {
     readonly schema: Record<string, unknown>;
     render(args: unknown, value: unknown): Array<{ type: 'text'; text: string }>;
   };
-  execute(args: unknown, exec: { signal: AbortSignal }): Promise<unknown>;
+  execute(args: unknown, exec: AgentToolExec): Promise<unknown>;
 }
 
 export interface ToolRegistryLike {
@@ -59,6 +66,10 @@ export interface AgentToolDeps {
   /** 已发消息登记表：撤回只动这里登记过的消息。 */
   sent: SentMessageStore;
   logger?: PluginLogger;
+  /** 宿主工作目录服务读出的会话当前目录；服务缺席时由工具退回 `session.header.cwd`。 */
+  sessionWorkspace?: (agent: unknown) => string | undefined;
+  /** 会话工作目录不可用时的文档图片回退目录（通常插件默认工作区）。 */
+  docImageDir?: () => string;
   /** 权限允许注册的工具；省略时注册全部（未读取权限的兜底）。 */
   tools?: readonly AgentToolName[];
 }
@@ -75,6 +86,7 @@ export function registerAgentTools(deps: AgentToolDeps): () => void {
     recallMessageTool(deps),
     chatMembersTool(deps),
     docReadTool(deps),
+    docDownloadImageTool(deps),
     docCreateTool(deps),
     docAppendTool(deps),
     docUpdateTool(deps),
@@ -220,7 +232,7 @@ function sendFileTool(deps: AgentToolDeps): AgentToolDefinition {
 function docReadTool(deps: AgentToolDeps): AgentToolDefinition {
   return {
     name: 'lark_doc_read',
-    description: '读取飞书 docx 或 wiki 文档。输入文档 URL 或 document_id，返回标题、纯文本；include_blocks 为 true 时返回块列表（含 block_id）。',
+    description: '读取飞书 docx 或 wiki 文档。输入文档 URL 或 document_id，返回标题、纯文本；include_blocks 为 true 时返回块列表（含 block_id）。图片块在块列表里显示为 [图片]。',
     parameters: {
       type: 'object',
       properties: {
