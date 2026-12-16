@@ -84,8 +84,9 @@ The created app still needs its permissions and event subscriptions confirmed (n
    - Reaction permissions (optional): the reaction-related scopes in the console. Missing them does not break the main flow; the "processing" hint degrades to not being sent
    - Cloud docs (optional, for the model tools): `docx:document:readonly`, `docx:document:write_only`,
      `docx:document.block:convert`, `wiki:node:read`; add `docx:document` to create documents,
-     `drive:drive` to delete them, and `docs:permission.member:create` to share a document with the owner.
-     After adding scopes, **create and publish a version**, otherwise they do not take effect
+     `drive:drive` to delete them, `docs:permission.member:create` to share a document with the owner,
+     and `docs:document.media:download` to download images embedded in cloud documents (`docs:doc`,
+     `docs:doc:readonly`, `drive:drive` or `drive:drive:readonly` also work). After adding scopes, **create and publish a version**, otherwise they do not take effect
    - Read the permission list (for the panel): `application:application:self_manage`. Without it the
      permission card shows a read failure and tools fall back to the full set; existing send/receive
      behaviour is unaffected
@@ -124,7 +125,7 @@ Items editable in the panel are written to `$DSH_HOME/.dsh-im-lark/config.json` 
 
 ## Model tools
 
-Five cloud-document tools, three DM send tools, one group-send tool, one chat-member tool and one recall tool are available to agents in both Web and IM sessions (registration depends on the app scopes; see the permission notes below):
+Six cloud-document tools, three DM send tools, one group-send tool, one chat-member tool and one recall tool are available to agents in both Web and IM sessions (registration depends on the app scopes; see the permission notes below):
 
 | Tool | Effect |
 | --- | --- |
@@ -135,6 +136,7 @@ Five cloud-document tools, three DM send tools, one group-send tool, one chat-me
 | `lark_recall_message` | Recall messages the bot sent to Feishu (cards, images, files); without `messageId` it only lists recent ones (up to 10); only messages from this plugin process recorded in `sent-messages.json` are accepted, and the recall window is set by the administrator (24 hours by default) |
 | `lark_chat_members` | Without `chatId` it lists the groups the bot is in; with `chatId` it returns the group's users and bots (bots include `app_id` and `open_id`) |
 | `lark_doc_read` | Read an authorized cloud document's title and plain text by document link or token (including new-generation online documents in a knowledge base); `include_blocks` also returns blocks and `block_id`s |
+| `lark_doc_download_image` | Download one embedded image (image block) from a cloud document into the workspace under `inbox/doc-<document_id>/` and return its local path; get the image block's `block_id` via `lark_doc_read` with `include_blocks` (shown as `[图片]` in the block list); png/jpg/webp/gif up to 10 MB |
 | `lark_doc_create` | Create a Feishu / Lark cloud document with Markdown, then try to add the owner as a collaborator |
 | `lark_doc_append` | Append Markdown to an existing cloud document |
 | `lark_doc_update` | Replace the text of one text block in a cloud document (get `block_id` via `lark_doc_read` first) |
@@ -157,6 +159,7 @@ add them as a collaborator (`docs:permission.member:create`); creation attempts 
 warns on failure. To read an existing owner document, the owner must add the app via "… → More → Add document app".
 Reading a `/wiki/` link also needs `wiki:node:read` (or `wiki:wiki:readonly`), and the node must point to a new-generation online document; reading its content does not provide wiki space or node management.
 `lark_doc_read` truncates plain text at 20,000 characters and returns at most 500 blocks.
+Image blocks appear as `[图片]` without a media token. Use `lark_doc_download_image` with the image block's `block_id` to resolve the token and download the image to `<workspace>/inbox/doc-<document_id>/<block_id>.<ext>` (re-downloading overwrites the same file). Downloading needs one of `docs:document.media:download`, `docs:doc`, `docs:doc:readonly`, `drive:drive` or `drive:drive:readonly`, plus document-level access that allows the app to download (the document's share setting "who can copy, print and download"); if the document forbids downloads, the image cannot be fetched even with every scope. This download path has not yet been verified against a real tenant.
 
 Tools are not always registered as a full set: after binding, the plugin reads the app permissions and
 registers only tools whose scopes are satisfied (only scopes usable by a tenant token count — user-only
@@ -166,7 +169,7 @@ and expands to the enabled tools plus only **chat and cloud-document** scopes (g
 "Cloud documents"). Use "Refresh permissions" after changing scopes to re-read immediately. Other scope
 categories are not shown in this card.
 
-> All eleven tools are registered and unit-tested. On 2026-12-02 the Markdown card, image and file send
+> All twelve tools are registered and unit-tested (the `lark_doc_download_image` path has not yet been verified on a real tenant). On 2026-12-02 the Markdown card, image and file send
 > paths were verified against a real tenant; create, read, append, update-block and delete were verified
 > on a scratch document, which was then cleaned up. On 2026-12-10 an image was sent and then recalled
 > (the API confirmed deletion), group members were read with users/bots split, and card @ mentions were
@@ -182,6 +185,7 @@ Describe the task directly in a Web or IM session — no need to memorize tool n
 | Create a report | "Turn our analysis into a Feishu document titled 'Investigation report', write the Markdown content and try to share it with me." |
 | Append a record | "Append this progress update as Markdown to the end of `<Feishu document link>`, keeping the existing content." |
 | Update one block | "Read the blocks of `<Feishu document link>` first, then replace the text block containing 'Pending confirmation' with 'Confirmed'. Leave other blocks unchanged." |
+| Fetch document images | "Read the block list of `<Feishu document link>` and download its images to the workspace, then tell me the local paths." |
 | Clean up a test document | "Delete the test document `<Feishu document link>` just created and registered by this plugin. Do not delete other documents." |
 | Send a summary | "Send this summary to my Feishu DM as a Markdown card titled 'Investigation findings'." |
 | Send local outputs | "Send the local image `<absolute image path>` and file `<absolute file path>` to my Feishu DM." |
