@@ -8,12 +8,12 @@ import {
   createDocument,
   describeDocError,
   documentUrl,
-  downloadDocumentImage,
   parseDocTarget,
   prepareDescendants,
   readDocument,
   simplifyBlock,
 } from '../../src/host/docs.ts';
+import { downloadDocumentImage } from '../../src/host/doc-images.ts';
 import type { LarkDocBlock, LarkDocsApi } from '../../src/host/lark/docs.ts';
 import { unavailableDocsApi } from '../../src/host/lark/docs.ts';
 import { LarkFailure } from '../../src/host/lark/errors.ts';
@@ -391,7 +391,7 @@ test('下载文档图片：按 block_id 找图片块，下载后写到工作区 
     assert.equal(result.blockId, 'img1');
     assert.equal(result.mediaType, 'image/png');
     assert.equal(result.bytes, PNG_BYTES.byteLength);
-    assert.equal(result.path, join(dir.path, 'inbox', 'doc-doxcnA', 'img1.png'));
+    assert.equal(result.path, join(dir.path, 'doc-images', 'doxcnA', 'img1.png'));
     assert.deepEqual(new Uint8Array(await readFile(result.path)), PNG_BYTES);
   });
 });

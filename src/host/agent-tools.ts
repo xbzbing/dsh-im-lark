@@ -8,7 +8,7 @@
  * 收件人固定是主人：与 `dsh-lark-send` 同一条安全边界，不提供 `to` 参数。
  */
 
-import { basename, extname, isAbsolute } from 'node:path';
+import { basename, extname } from 'node:path';
 
 import { MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_IMAGE_BYTES } from '../shared/limits.ts';
 import { IMAGE_EXTENSIONS, IMAGE_EXTENSION_LABEL } from './media.ts';
@@ -17,13 +17,12 @@ import {
   createDocument,
   deleteDocument,
   describeDocError,
-  downloadDocumentImage,
   parseDocTarget,
   readDocument,
   resolveDocumentId,
   updateDocumentBlock,
 } from './docs.ts';
-import type { DocCreateResult, DocImageResult, DocReadResult } from './docs.ts';
+import type { DocCreateResult, DocReadResult } from './docs.ts';
 import type { NormalizedConfig } from './config.ts';
 import type { AgentToolName } from './permissions.ts';
 import type { LarkStack } from './stack.ts';
@@ -32,6 +31,7 @@ import type { SentMessageStore } from './state/sent.ts';
 import type { PluginLogger } from './host-context.ts';
 import { denyOptions, objectSchema, optionalBoolean, optionalString, requireString, stackOf } from './agent-tool-helpers.ts';
 import { chatMembersTool, sendGroupMessageTool } from './agent-tool-chat.ts';
+import { docDownloadImageTool } from './agent-tool-doc-image.ts';
 import { recallMessageTool } from './agent-tool-recall.ts';
 import { inlineLocalImages } from './inline-images.ts';
 import { readLocalFile } from './local-file.ts';
@@ -66,6 +66,8 @@ export interface AgentToolDeps {
   /** 已发消息登记表：撤回只动这里登记过的消息。 */
   sent: SentMessageStore;
   logger?: PluginLogger;
+  /** 宿主工作目录服务读出的会话当前目录；服务缺席时由工具退回 `session.header.cwd`。 */
+  sessionWorkspace?: (agent: unknown) => string | undefined;
   /** 会话工作目录不可用时的文档图片回退目录（通常插件默认工作区）。 */
   docImageDir?: () => string;
   /** 权限允许注册的工具；省略时注册全部（未读取权限的兜底）。 */
@@ -266,61 +268,6 @@ function docReadTool(deps: AgentToolDeps): AgentToolDefinition {
       }
     },
   };
-}
-
-function docDownloadImageTool(deps: AgentToolDeps): AgentToolDefinition {
-  return {
-    name: 'lark_doc_download_image',
-    description: '下载飞书云文档里的一张内嵌图片（图片块）到工作区文件，返回本地绝对路径。先用 lark_doc_read 且 include_blocks=true 取图片块的 block_id（图片块在块列表里显示为 [图片]）。支持 png/jpg/webp/gif，单张不超过 10 MB；图片保存在工作区的 inbox/doc-<document_id>/ 下。',
-    parameters: {
-      type: 'object',
-      properties: {
-        document: { type: 'string', description: '飞书文档 URL 或 document_id，支持 /docx/ 与 /wiki/ 链接' },
-        block_id: { type: 'string', description: '要下载的图片块 block_id；从 lark_doc_read 的块列表里取（显示为 [图片]）' },
-      },
-      required: ['document', 'block_id'],
-      additionalProperties: false,
-    },
-    output: {
-      schema: objectSchema({
-        documentId: { type: 'string' },
-        blockId: { type: 'string' },
-        path: { type: 'string' },
-        mediaType: { type: 'string' },
-        bytes: { type: 'number' },
-      }, ['documentId', 'blockId', 'path', 'mediaType', 'bytes']),
-      render: (_args, value) => {
-        const result = value as DocImageResult;
-        return [{ type: 'text', text: `已下载文档图片到 ${result.path}（${result.mediaType}，${result.bytes} 字节）` }];
-      },
-    },
-    async execute(args, exec) {
-      const document = requireString(args, 'document');
-      const blockId = requireString(args, 'block_id');
-      const stack = stackOf(deps);
-      try {
-        const resolved = await resolveDocumentId(stack.docs, document);
-        const dir = sessionCwdOf(exec) ?? deps.docImageDir?.();
-        if (dir === undefined || dir.trim() === '') {
-          throw new Error('无法确定文档图片保存目录：当前会话没有工作区，且插件未提供默认目录');
-        }
-        return await downloadDocumentImage({
-          api: stack.docs,
-          documentId: resolved.documentId,
-          blockId,
-          dir,
-        });
-      } catch (error) {
-        throw new Error(describeDocError(error, 'image'));
-      }
-    },
-  };
-}
-
-/** 会话工作目录：宿主给了就用它，拿不到再退回插件默认工作区。 */
-function sessionCwdOf(exec: AgentToolExec): string | undefined {
-  const cwd = exec.agent?.session?.header?.cwd;
-  return typeof cwd === 'string' && isAbsolute(cwd) ? cwd : undefined;
 }
 
 function docCreateTool(deps: AgentToolDeps): AgentToolDefinition {

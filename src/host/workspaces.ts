@@ -10,6 +10,8 @@
  * 行为回到「宿主默认位置」，而不是让独立模式整体不可用。
  */
 
+import { isAbsolute } from 'node:path';
+
 import { ensurePrivateDir } from './state/files.ts';
 
 /** 宿主 `workspaceRegistry` 里本插件用到的部分（结构类型，不 import 宿主包）。 */
@@ -17,6 +19,24 @@ export interface WorkspaceRegistry {
   list(): readonly { id?: unknown; title?: unknown; path?: unknown }[];
   /** 建或复用一个工作区（同一路径幂等）；老宿主没有这个方法时只读列表。 */
   create?(path: string, title?: string): Promise<{ id?: unknown }>;
+}
+
+/** 宿主 `workingDirectory` 服务里本插件用到的部分：读会话当前目录（宿主可能把会话移过目录）。 */
+export interface SessionWorkingDirectoryLike {
+  get(session: unknown): string;
+}
+
+/** 用宿主工作目录服务取会话当前目录；服务缺席、形状不符或抛错时返回 undefined，由调用方继续回退。 */
+export function sessionDirectoryOf(service: SessionWorkingDirectoryLike | null, agent: unknown): string | undefined {
+  if (service === null) return undefined;
+  const session = (agent as { session?: unknown } | undefined)?.session;
+  if (session === undefined || session === null) return undefined;
+  try {
+    const dir = service.get(session);
+    return typeof dir === 'string' && isAbsolute(dir) ? dir : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** 面板的工作区候选；宿主没有这个服务时 available=false，面板显示原因。 */

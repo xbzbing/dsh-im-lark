@@ -63,6 +63,7 @@ function deps(input: {
   config?: ReturnType<typeof normalizePluginConfig>;
   tools?: Parameters<typeof registerAgentTools>[0]['tools'];
   docImageDir?: () => string;
+  sessionWorkspace?: (agent: unknown) => string | undefined;
 }) {
   return {
     registry: input.registry,
@@ -73,11 +74,12 @@ function deps(input: {
     // 不传时给一个不会被写到的登记表：只有撤回用例会写，且都会显式传入自己的。
     sent: input.sent ?? new SentMessageStore({ dataDir: join(tmpdir(), `dsh-im-lark-sent-${process.pid}-${Math.random().toString(36).slice(2)}`) }),
     ...(input.docImageDir === undefined ? {} : { docImageDir: input.docImageDir }),
+    ...(input.sessionWorkspace === undefined ? {} : { sessionWorkspace: input.sessionWorkspace }),
     ...(input.tools === undefined ? {} : { tools: input.tools }),
   };
 }
 
-test('工具：默认注册 11 个；agentTools=false 时不注册', async () => {
+test('工具：默认注册 12 个；agentTools=false 时不注册', async () => {
   await withTempDir(async (dir) => {
     const registry = captureRegistry();
     const docs = new DocumentStore({ dataDir: dir.path });
@@ -401,7 +403,7 @@ test('下载文档图片：优先落到会话工作区，没有会话目录时�
       { signal: new AbortController().signal, agent: { session: { header: { cwd: dir.at('session') } } } },
     ) as { documentId: string; path: string; mediaType: string; bytes: number };
     assert.equal(fromSession.documentId, 'doxcnA');
-    assert.equal(fromSession.path, join(dir.at('session'), 'inbox', 'doc-doxcnA', 'img1.png'));
+    assert.equal(fromSession.path, join(dir.at('session'), 'doc-images', 'doxcnA', 'img1.png'));
     assert.equal(fromSession.mediaType, 'image/png');
     assert.equal(fromSession.bytes, 5);
 
@@ -409,8 +411,35 @@ test('下载文档图片：优先落到会话工作区，没有会话目录时�
       { document: 'https://x.feishu.cn/docx/doxcnA', block_id: 'img1' },
       { signal: new AbortController().signal },
     ) as { path: string };
-    assert.equal(fromFallback.path, join(dir.at('fallback'), 'inbox', 'doc-doxcnA', 'img1.png'));
+    assert.equal(fromFallback.path, join(dir.at('fallback'), 'doc-images', 'doxcnA', 'img1.png'));
     assert.equal(downloadCalls, 2);
+  });
+});
+
+test('下载文档图片：宿主工作目录服务优先于 session.header.cwd', async () => {
+  await withTempDir(async (dir) => {
+    const registry = captureRegistry();
+    const docs = new DocumentStore({ dataDir: dir.at('state') });
+    registerAgentTools(deps({
+      registry,
+      stack: fakeStack(docsApi({
+        async listBlocks() {
+          return { blocks: [{ block_id: 'img1', block_type: 27, image: { token: 'boximg' } }], hasMore: false };
+        },
+        async downloadMedia() {
+          return { bytes: Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 1]), contentType: 'image/png' };
+        },
+      })),
+      docs,
+      sessionWorkspace: () => dir.at('service'),
+      docImageDir: () => dir.at('fallback'),
+    }));
+    const tool = registry.tools.find((item) => item.name === 'lark_doc_download_image')!;
+    const result = await tool.execute(
+      { document: 'doxcnA', block_id: 'img1' },
+      { signal: new AbortController().signal, agent: { session: { header: { cwd: dir.at('session') } } } },
+    ) as { path: string };
+    assert.equal(result.path, join(dir.at('service'), 'doc-images', 'doxcnA', 'img1.png'));
   });
 });
 
