@@ -24,7 +24,7 @@ import { registerPanelRpc } from './panel-host.ts';
 import { registerApp, sdkFactories } from './lark/sdk.ts';
 import { AppRegistration } from './registration.ts';
 import type { LarkCredentials } from './lark/types.ts';
-import type { BridgeHealth, MySuperagentService } from './protocol.ts';
+import type { MySuperagentService } from './protocol.ts';
 import { LarkRuntime } from './runtime.ts';
 import type { RuntimeStatus } from './runtime.ts';
 import { createLarkStack } from './stack.ts';
@@ -51,6 +51,7 @@ import type { ApprovalRequest } from './reminder-text.ts';
 import { Workspaces } from './workspaces.ts';
 import { sessionDirectoryOf } from './workspaces.ts';
 import type { SessionWorkingDirectoryLike, WorkspaceRegistry } from './workspaces.ts';
+import { bridgeHealth, sameApp, tailOf } from './wiring.ts';
 
 export type { PluginConfig, PluginContext };
 export type { RuntimeStatus };
@@ -493,28 +494,4 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
   });
 
   logger.info?.(`飞书桥已加载（连接状态：${runtime.status().connection.state}）`);
-}
-
-/** App ID 尾号：建会话标题用，避免把完整 id 写进会话名。 */
-function tailOf(appId: string): string {
-  return appId.length > 6 ? appId.slice(-6) : appId;
-}
-
-function sameApp(a: LarkCredentials, b: LarkCredentials): boolean {
-  return a.appId === b.appId && a.appSecret === b.appSecret && a.domain === b.domain;
-}
-
-/** 连接状态 → 核心可理解的健康度：断线时别让核心继续排队。 */
-function bridgeHealth(state: string): BridgeHealth {
-  switch (state) {
-    case 'connected':
-      return { state: 'ok' };
-    case 'failed':
-      return { state: 'down', code: 'network', reason: '飞书长连接已断开' };
-    case 'connecting':
-    case 'reconnecting':
-      return { state: 'degraded', code: 'network', reason: '飞书长连接正在重连' };
-    default:
-      return { state: 'down', code: 'other', reason: '飞书长连接未启动' };
-  }
 }
