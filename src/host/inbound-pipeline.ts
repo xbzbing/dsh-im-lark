@@ -17,7 +17,7 @@ import type { LarkLogger } from './lark/connection.ts';
 import type { LarkCardAction, LarkInboundMessage } from './lark/types.ts';
 import type { InboundBody, InboundFileRef, InboundImageRef } from './inbound.ts';
 import { parseCardAction, parseMessageEvent } from './inbound.ts';
-import { pruneInbox, saveInboundMedia } from './inbound-media.ts';
+import { mediaTypeOfName, pruneInbox, sanitizeFileName, saveInboundMedia } from './inbound-media.ts';
 import type { SavedInboundMedia } from './inbound-media.ts';
 import type { LarkBridge } from './bridge.ts';
 import { GROUP_MENTIONS_FEATURE } from './protocol.ts';
@@ -481,26 +481,4 @@ export class InboundPipeline {
     return files;
   }
 
-}
-
-/** 文件名只留叶子名，去掉控制字符与路径分隔符（协议要求）。 */
-export function sanitizeFileName(name: string): string {
-  const leaf = name.split(/[/\\]/).pop() ?? '';
-  const cleaned = leaf.replace(/[\u0000-\u001f\u007f]/g, '').trim();
-  if (cleaned === '' || cleaned === '.' || cleaned === '..') return '未命名文件';
-  // 按码点截断，避免把代理对切成半个字符。
-  return Array.from(cleaned).slice(0, 200).join('');
-}
-
-function mediaTypeOfName(name: string): string | undefined {
-  const lower = name.toLowerCase();
-  if (lower.endsWith('.png')) return 'image/png';
-  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
-  if (lower.endsWith('.webp')) return 'image/webp';
-  if (lower.endsWith('.gif')) return 'image/gif';
-  if (lower.endsWith('.pdf')) return 'application/pdf';
-  if (lower.endsWith('.json')) return 'application/json';
-  if (lower.endsWith('.md')) return 'text/markdown';
-  if (lower.endsWith('.txt') || lower.endsWith('.log')) return 'text/plain';
-  return undefined;
 }

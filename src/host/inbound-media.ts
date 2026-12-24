@@ -183,3 +183,26 @@ function uniqueName(name: string, used: readonly string[]): string {
 function sameName(left: string, right: string): boolean {
   return left.normalize('NFC').toLowerCase() === right.normalize('NFC').toLowerCase();
 }
+
+/** 文件名只留叶子名，去掉控制字符与路径分隔符（协议要求）。 */
+export function sanitizeFileName(name: string): string {
+  const leaf = name.split(/[/\\]/).pop() ?? '';
+  const cleaned = leaf.replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  if (cleaned === '' || cleaned === '.' || cleaned === '..') return '未命名文件';
+  // 按码点截断，避免把代理对切成半个字符。
+  return Array.from(cleaned).slice(0, 200).join('');
+}
+
+/** 平台只给文件名时按后缀猜媒体类型；猜不到就交给调用方省略该字段。 */
+export function mediaTypeOfName(name: string): string | undefined {
+  const lower = name.toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  if (lower.endsWith('.json')) return 'application/json';
+  if (lower.endsWith('.md')) return 'text/markdown';
+  if (lower.endsWith('.txt') || lower.endsWith('.log')) return 'text/plain';
+  return undefined;
+}
