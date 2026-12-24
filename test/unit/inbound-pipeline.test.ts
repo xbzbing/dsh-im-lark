@@ -110,7 +110,12 @@ function setup(options: SetupOptions = {}) {
     bridge,
     typing,
     markDone,
-    ...(options.ownerOpenId === undefined ? {} : { ownerOpenId: () => options.ownerOpenId }),
+    // 既有用例默认「本地已有主人镜像」；测核心判定时传 isOwner、不传 ownerOpenId。
+    ...(options.ownerOpenId !== undefined
+      ? { ownerOpenId: () => options.ownerOpenId }
+      : options.isOwner === undefined
+        ? { ownerOpenId: () => 'ou_owner' }
+        : {}),
     features: () => options.features ?? [],
     ...(options.mediaDir === undefined ? {} : { mediaDir: options.mediaDir }),
     ...(options.isOwner === undefined ? {} : { isOwner: options.isOwner }),
@@ -371,6 +376,8 @@ test('流水线：图片保存到工作区，草稿里带上可读路径', async
     const { pipeline, received } = setup({
       features: ['owner-images'],
       mediaDir: () => dir.path,
+      // 主人还没确认：本地没有镜像。
+      ownerOpenId: '',
     });
     pipeline.handleMessage(
       messageEvent({ messageType: 'image', content: JSON.stringify({ image_key: 'img_1' }) }),
@@ -436,6 +443,8 @@ test('流水线：还没确认主人时，群消息的附件不落盘', async ()
     const { pipeline, received } = setup({
       features: ['owner-images'],
       mediaDir: () => dir.path,
+      // 主人还没确认：本地没有镜像。
+      ownerOpenId: '',
     });
     pipeline.handleMessage(
       messageEvent({
@@ -1013,4 +1022,36 @@ test('流水线：无法判定主人身份只警告一次，用户能看见 @ �
   assert.deepEqual(emitted, []);
   assert.equal(warns.length, 1, '首条警告后不再刷屏');
   assert.match(String(warns[0]![0]), /无法判定主人身份/u);
+});
+
+test('流水线：本地没有主人镜像时，群里的卡片只有核心认定的主人能作答', async () => {
+  const { pipeline, bridge, answers } = setup({
+    features: GROUP_FEATURES,
+    botOpenId: 'ou_bot',
+    // 主人从没私聊过机器人：本地 owner.json 为空。
+    ownerOpenId: '',
+    isOwner: (sender) => sender === 'ou_real_owner',
+  });
+
+  await bridge.provider.deliver({
+    protocol: 'my-superagent/v1',
+    id: 'dlv_group_ask',
+    // 交付按会话落地：这里直接用会话 id，模拟核心已经解析好收件人。
+    recipient: 'oc_group',
+    intent: 'action',
+    title: '选择',
+    body: '请选',
+    interaction: { questions: [{ id: 'q1', question: '选一个', options: [{ label: '甲' }, { label: '乙' }] }] },
+  });
+
+  // 群成员点了这张卡：不能当成主人在作答。
+  pipeline.handleCardAction(cardActionEvent({ d: 'dlv_group_ask' }, 'ou_intruder', { answer_0_0: true }));
+  await pipeline.drain();
+  assert.equal(answers.length, 0, '本地没有主人镜像时不能默认放行任何人');
+
+  // 主人自己点：核心认定通过后才作答。
+  pipeline.handleCardAction(cardActionEvent({ d: 'dlv_group_ask' }, 'ou_real_owner', { answer_0_0: true }));
+  await pipeline.drain();
+  assert.equal(answers.length, 1);
+  assert.deepEqual(answers[0]!.answers, [{ id: 'q1', selected: ['甲'] }]);
 });

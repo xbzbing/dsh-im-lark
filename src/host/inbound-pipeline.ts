@@ -240,9 +240,16 @@ export class InboundPipeline {
       return;
     }
 
+    // 作答人必须是主人：本地镜像只在单聊写入，主人「从没私聊过、只在群里 @ 过」时它是空的，
+    // 而群里的卡片任何成员都点得到，所以此时交给核心 `isOwner` 裁决，给不出结论就拒绝。
     const owner = this.#ownerOpenId();
-    if (owner !== undefined && owner !== '' && action.operatorOpenId !== owner) {
-      this.#logger.debug?.('非主人卡片回调，忽略', action.operatorOpenId);
+    const operator = action.operatorOpenId;
+    const allowed =
+      owner !== undefined && owner !== ''
+        ? operator === owner
+        : operator !== '' && this.#ownerVerdict(operator) === true;
+    if (!allowed) {
+      this.#logger.debug?.('非主人卡片回调，忽略', operator);
       return;
     }
 
