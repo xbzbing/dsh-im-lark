@@ -190,7 +190,15 @@ export function createLarkBridge(deps: BridgeDeps): LarkBridge {
     }
 
     // 群会话的回复走独立路径：一次性文本/图片，不参与流式、交互与入站引用映射。
-    if (delivery.group !== undefined) return deliverGroupReply(delivery, { outbound, knownGroups, logger });
+    if (delivery.group !== undefined) {
+      return deliverGroupReply(delivery, {
+        outbound,
+        knownGroups,
+        logger,
+        // replyTo 是平台消息 id（不是草稿去重键），按平台 id 反查会话。
+        lookupRoute: (platformMessageId) => routes.lookupByPlatformMessage(platformMessageId),
+      });
+    }
 
     // 本次交付完成的原消息；只在平台确认发送/更新成功后打（判据见 completionTargets）。
     const doneTargets = await completionTargets(delivery);

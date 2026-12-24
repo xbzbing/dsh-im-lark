@@ -359,3 +359,36 @@ test('群交付：主人群 @ 不再覆盖默认单聊，无 inReplyTo 的交付
   assert.equal(quoted.status, 'sent');
   assert.deepEqual(calls.slice(1).map((call) => call.chatId ?? call.messageId), ['om_2']);
 });
+
+test('群交付：引用消息属于别的群时拒绝，同群时正常发', async () => {
+  const { api, calls } = fakeApi();
+  const knownGroups = new KnownGroupsStore();
+  await knownGroups.remember('oc_group');
+  await knownGroups.remember('oc_other');
+  const routes = new InboundRouteStore();
+  // 飞书的回复接口只有 message_id：消息真正落到哪个群由被引用消息决定，
+  // 所以「发到已知群」必须在引用目标上再校验一次。
+  await routes.remember('oc_other:om_elsewhere', 'oc_other', 'om_elsewhere', { persist: false });
+  await routes.remember('oc_group:om_here', 'oc_group', 'om_here', { persist: false });
+  const bridge = createLarkBridge({ account: 'cli_test', api, knownGroups, routes });
+
+  const crossed = await bridge.provider.deliver({
+    ...DELIVERY,
+    id: 'dlv_reply_cross',
+    group: { chat: 'oc_group', replyTo: 'om_elsewhere' },
+  });
+  assert.equal(crossed.status, 'failed');
+  assert.equal(crossed.errorCode, 'other');
+  assert.match(String(crossed.error), /不在目标群/u);
+  assert.equal(calls.length, 0, '拒绝时不能有平台调用');
+
+  const same = await bridge.provider.deliver({
+    ...DELIVERY,
+    id: 'dlv_reply_same',
+    group: { chat: 'oc_group', replyTo: 'om_here' },
+  });
+  assert.equal(same.status, 'sent');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.kind, 'reply');
+  assert.equal(calls[0]!.messageId, 'om_here');
+});

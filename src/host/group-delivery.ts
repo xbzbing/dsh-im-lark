@@ -51,6 +51,12 @@ export interface GroupReplyDeps {
   outbound: OutboundChannel;
   knownGroups: KnownGroupsStore;
   logger: LarkLogger;
+  /**
+   * 按平台消息 id 反查它属于哪个群。飞书的回复接口只有 `message_id`、没有 `chat_id`
+   * （`POST /im/v1/messages/:message_id/reply`），消息落到哪个会话完全由被回复消息决定，
+   * 所以「发到已知群」的边界必须在引用目标上也校验一次。查不到（过期/未记录）返回 undefined。
+   */
+  lookupRoute?(platformMessageId: string): Promise<{ chatId: string } | undefined>;
 }
 
 /**
@@ -58,7 +64,7 @@ export interface GroupReplyDeps {
  * 回执失败不重试其它路由，由核心按自己的规则转告主人。
  */
 export async function deliverGroupReply(delivery: Delivery, deps: GroupReplyDeps): Promise<Receipt> {
-  const { outbound, knownGroups, logger } = deps;
+  const { outbound, knownGroups, logger, lookupRoute } = deps;
   const deliveryId = delivery.id;
   const group = delivery.group;
   if (group === undefined || group.chat === '') return failure(deliveryId, 'other', '群交付缺少目标群');
@@ -76,6 +82,21 @@ export async function deliverGroupReply(delivery: Delivery, deps: GroupReplyDeps
   }
   if (!known) {
     return failure(deliveryId, 'other', '目标群不在已知群列表：只允许回复收到过 @ 的群');
+  }
+
+  // 引用目标决定消息真正落到哪个会话，必须与 group.chat 一致；查不到就放行（状态过期不能拒发）。
+  const replyTo = group.replyTo;
+  if (replyTo !== undefined && replyTo !== '' && lookupRoute !== undefined) {
+    let route: { chatId: string } | undefined;
+    try {
+      route = await lookupRoute(replyTo);
+    } catch (error) {
+      logger.warn?.('校验引用消息所属群失败', errorText(error));
+      route = undefined;
+    }
+    if (route !== undefined && route.chatId !== group.chat) {
+      return failure(deliveryId, 'other', '引用消息不在目标群：只允许引用该群里的消息');
+    }
   }
 
   const body = groupDeliveryBody(delivery);
