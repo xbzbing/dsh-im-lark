@@ -92,6 +92,16 @@ export class KnownGroupsStore {
     return this.#loading;
   }
 
+  /**
+   * 等内部写队列排空。
+   *
+   * 停机或换应用时要等它：同一个 App ID 映射到同一个状态文件，旧实例晚到的写会覆盖
+   * 新实例已经落盘的内容（表现为重启后已知群/路由缺失）。
+   */
+  async drain(): Promise<void> {
+    await this.#queue;
+  }
+
   async #enqueue(work: () => Promise<void>): Promise<void> {
     const run = this.#queue.then(work, work);
     this.#queue = run.then(() => undefined, () => undefined);

@@ -107,6 +107,16 @@ export class InboundRouteStore {
     return this.#loading;
   }
 
+  /**
+   * 等内部写队列排空。
+   *
+   * 停机或换应用时要等它：同一个 App ID 映射到同一个状态文件，旧实例晚到的写会覆盖
+   * 新实例已经落盘的内容（表现为重启后已知群/路由缺失）。
+   */
+  async drain(): Promise<void> {
+    await this.#queue;
+  }
+
   async #enqueue(work: () => Promise<void>): Promise<void> {
     const run = this.#queue.then(work, work);
     this.#queue = run.then(() => undefined, () => undefined);
@@ -118,6 +128,22 @@ export class InboundRouteStore {
     await this.#queue;
     const rows = await this.#loadRows();
     const row = rows.find((item) => item.key === key && this.#now() - item.at < this.#ttlMs);
+    return row === undefined ? undefined : { chatId: row.chatId, platformMessageId: row.platformMessageId };
+  }
+
+  /**
+   * 按**平台消息 id** 反查它属于哪个会话。
+   *
+   * `lookup()` 的键是草稿去重键（核心 `messageId`），而 `Delivery.group.replyTo` 拿的是
+   * 平台消息 id，两者不是一回事，所以群回复的「引用目标在同一群吗」必须走这个入口。
+   */
+  async lookupByPlatformMessage(platformMessageId: string): Promise<InboundRoute | undefined> {
+    if (platformMessageId === '') return undefined;
+    await this.#queue;
+    const rows = await this.#loadRows();
+    const row = rows.find(
+      (item) => item.platformMessageId === platformMessageId && this.#now() - item.at < this.#ttlMs,
+    );
     return row === undefined ? undefined : { chatId: row.chatId, platformMessageId: row.platformMessageId };
   }
 
