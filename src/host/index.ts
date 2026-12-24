@@ -51,7 +51,7 @@ import type { ApprovalRequest } from './reminder-text.ts';
 import { Workspaces } from './workspaces.ts';
 import { sessionDirectoryOf } from './workspaces.ts';
 import type { SessionWorkingDirectoryLike, WorkspaceRegistry } from './workspaces.ts';
-import { bridgeHealth, sameApp, tailOf } from './wiring.ts';
+import { bridgeHealth, errorBrief, sameApp, tailOf } from './wiring.ts';
 
 export type { PluginConfig, PluginContext };
 export type { RuntimeStatus };
@@ -89,7 +89,7 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
   let stack: LarkStack | null = null;
   /** 应用权限缓存：面板展示与工具注册共用。 */
   const permissions = new PermissionRegistry((error) => {
-    logger.error?.('权限监听器失败', error instanceof Error ? error.message : String(error));
+    logger.error?.('权限监听器失败', errorBrief(error));
   });
   const permissionRefresh = new PermissionRefresher(permissions, () =>
     stack === null ? null : { appInfo: stack.appInfo, appId: stack.app.appId },
@@ -148,6 +148,8 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
   /** 读一次当前应用的权限；失败由注册表记成可读原因，不把连接带崩。 */
   const refreshPermissions = (): Promise<void> => permissionRefresh.run();
 
+  // sync 会等旧栈排空，连续触发必须串行，否则会建出两个栈。
+  let pendingSync: Promise<void> = Promise.resolve();
   const sync = async (app: LarkCredentials | null): Promise<void> => {
     if (app === null) return teardown();
     if (stack !== null && sameApp(stack.app, app)) return;
@@ -169,7 +171,7 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
         // `senderChats`，不依赖这里，所以非单聊一律不记。
         if (chatType !== 'p2p') return;
         void owners.remember(sender, chatId).catch((error: unknown) => {
-          logger.debug?.('镜像主人身份失败', error instanceof Error ? error.message : String(error));
+          logger.debug?.('镜像主人身份失败', errorBrief(error));
         });
       },
       isOwner: (sender) => {
@@ -234,9 +236,10 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
         createDispatcher: sdkFactories.createDispatcher,
       }),
     onChange: ({ app }) => {
-      void sync(app).catch((error: unknown) =>
-        logger.warn?.('重建飞书连接失败', error instanceof Error ? error.message : String(error)),
-      );
+      pendingSync = pendingSync.then(() => sync(app)).catch((error: unknown) => {
+        logger.warn?.('重建飞书连接失败', errorBrief(error));
+      });
+      return pendingSync;
     },
     onSettings: (saved) => {
       // 纯设置改动不会触发 onChange（sync），所以「先绑凭据、后开接入」时权限
@@ -323,8 +326,7 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
     () => () => {
       reminders.close();
       longTasks.clear();
-      runtime.stop();
-      return teardown();
+      return runtime.stop().then(() => teardown());
     },
     'dsh-im-lark: 停止运行期',
   );
@@ -332,7 +334,7 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
   // 注入回调可能在 apply 返回前同步触发（宿主里服务已就绪），而路由要读设置；
   // 先读一次。读失败只记日志，runtime.start() 还会再读，面板也能看到默认值。
   await settings.load().catch((error: unknown) => {
-    logger.warn?.('读取本地设置失败，先按默认值运行', error instanceof Error ? error.message : String(error));
+    logger.warn?.('读取本地设置失败，先按默认值运行', errorBrief(error));
   });
 
   // 宿主里没有 mySuperagent 时不报错：只是「核心不可用」，面板据此禁用开关。
@@ -488,12 +490,12 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
     // 撤回登记表同理：撤回守卫与「最近发出」列表要能立刻应答。
     await sentMessages.load();
   } catch (error) {
-    logger.error?.('初始化状态目录失败', error instanceof Error ? error.message : String(error));
+    logger.error?.('初始化状态目录失败', errorBrief(error));
   }
 
   // start 内部会走 onChange 建出第一份 stack 并接上事件去向。
   await runtime.start().catch((error: unknown) => {
-    logger.error?.('运行期启动失败', error instanceof Error ? error.message : String(error));
+    logger.error?.('运行期启动失败', errorBrief(error));
   });
 
   logger.info?.(`飞书桥已加载（连接状态：${runtime.status().connection.state}）`);

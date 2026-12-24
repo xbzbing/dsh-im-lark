@@ -17,6 +17,11 @@ export function sameApp(a: LarkCredentials, b: LarkCredentials): boolean {
   return a.appId === b.appId && a.appSecret === b.appSecret && a.domain === b.domain;
 }
 
+/** 日志里只写可读原因：Error 取 message，其余按字符串处理（入口层反复用到）。 */
+export function errorBrief(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 /** 连接状态 → 核心可理解的健康度：断线时别让核心继续排队。 */
 export function bridgeHealth(state: string): BridgeHealth {
   switch (state) {
