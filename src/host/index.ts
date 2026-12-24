@@ -122,15 +122,16 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
     },
   });
 
-  const teardown = (): void => {
+  const teardown = async (): Promise<void> => {
     routing.dispose();
     panel.setApp(null);
     // 连接要重建：在等的提醒先交回 Web，别让主人对着一条不会再被接收的提醒作答。
     reminders.cancelAll('飞书连接已重建');
     longTasks.clear();
     runtime.setSink(undefined);
-    stack?.dispose();
+    const previous = stack;
     stack = null;
+    await previous?.dispose();
     permissions.reset();
   };
 
@@ -147,14 +148,11 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
   /** 读一次当前应用的权限；失败由注册表记成可读原因，不把连接带崩。 */
   const refreshPermissions = (): Promise<void> => permissionRefresh.run();
 
-  const sync = (app: LarkCredentials | null): void => {
-    if (app === null) {
-      teardown();
-      return;
-    }
+  const sync = async (app: LarkCredentials | null): Promise<void> => {
+    if (app === null) return teardown();
     if (stack !== null && sameApp(stack.app, app)) return;
 
-    teardown();
+    await teardown();
     botIdentity.setApp(app.appId);
     stack = createLarkStack({
       app,
@@ -235,7 +233,11 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
         createWsClient: sdkFactories.createWsClient,
         createDispatcher: sdkFactories.createDispatcher,
       }),
-    onChange: ({ app }) => sync(app),
+    onChange: ({ app }) => {
+      void sync(app).catch((error: unknown) =>
+        logger.warn?.('重建飞书连接失败', error instanceof Error ? error.message : String(error)),
+      );
+    },
     onSettings: (saved) => {
       // 纯设置改动不会触发 onChange（sync），所以「先绑凭据、后开接入」时权限
       // 一直是未读取、工具退回全量。这里补一次重读；重复开关由刷新去重兜住。
@@ -322,7 +324,7 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
       reminders.close();
       longTasks.clear();
       runtime.stop();
-      teardown();
+      return teardown();
     },
     'dsh-im-lark: 停止运行期',
   );

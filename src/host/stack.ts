@@ -135,7 +135,8 @@ export interface LarkStack {
   sendCard(card: Card): Promise<string | null>;
   /** 把已发出的卡片改成终态；失败由调用方决定吞掉还是记日志。 */
   patchCard(messageId: string, card: Card): Promise<void>;
-  dispose(): void;
+  /** 停机并等队列与状态写入排空；调用方要 await，否则旧实例的写可能覆盖新实例。 */
+  dispose(): Promise<void>;
 }
 
 export function createLarkStack(options: LarkStackOptions): LarkStack {
@@ -336,9 +337,11 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
     dispose: () => {
       standalone.stop();
       bridge.dispose();
-      // 标题事件是 fire-and-forget；停机时把绑定写入也排空，别丢掉最后一笔。
-      void standalone.drain();
-      void pipeline.drain();
+      // 标题事件、入站队列与状态写入都是 fire-and-forget：停机与换应用时先排空，
+      // 否则旧实例晚到的写会覆盖新实例已经落盘的内容（同 App ID 是同一个文件）。
+      return Promise.all([standalone.drain(), pipeline.drain(), knownGroups.drain(), routes.drain()]).then(
+        () => undefined,
+      );
     },
   };
 }
