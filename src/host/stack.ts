@@ -27,6 +27,8 @@ import type { OutboundFile, OutboundImage, OutboundReceipt } from './outbound.ts
 import type { BridgeHealth, OwnerMessageDraft } from './protocol.ts';
 import { addReaction, REACTION_DONE } from './reactions.ts';
 import { SeenStore } from './state/seen.ts';
+import { InboundRouteStore } from './state/inbound-routes.ts';
+import { KnownGroupsStore } from './state/known-groups.ts';
 import type { Card } from './cards.ts';
 import type { LarkCardAction } from './lark/types.ts';
 import type { LarkEventSink } from './runtime.ts';
@@ -41,6 +43,8 @@ export interface LarkStackOptions {
   app: LarkCredentials;
   config: NormalizedConfig;
   logger: LarkLogger;
+  /** 状态目录；群 @ 路由与已知群需要跨重启保留。不提供时只存内存（测试）。 */
+  dataDir?: string;
   /** 收到消息是否打表情；来自面板设置。 */
   typing?: boolean;
   botOpenId?: () => string | undefined;
@@ -131,7 +135,8 @@ export interface LarkStack {
   sendCard(card: Card): Promise<string | null>;
   /** 把已发出的卡片改成终态；失败由调用方决定吞掉还是记日志。 */
   patchCard(messageId: string, card: Card): Promise<void>;
-  dispose(): void;
+  /** 停机并等队列与状态写入排空；调用方要 await，否则旧实例的写可能覆盖新实例。 */
+  dispose(): Promise<void>;
 }
 
 export function createLarkStack(options: LarkStackOptions): LarkStack {
@@ -178,6 +183,19 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
     });
   };
 
+  const routes = new InboundRouteStore({
+    ...(options.dataDir === undefined ? {} : { dataDir: options.dataDir }),
+    appId: app.appId,
+    logger,
+    ...(options.now === undefined ? {} : { now: options.now }),
+  });
+  const knownGroups = new KnownGroupsStore({
+    ...(options.dataDir === undefined ? {} : { dataDir: options.dataDir }),
+    appId: app.appId,
+    logger,
+    ...(options.now === undefined ? {} : { now: options.now }),
+  });
+
   const bridge = createLarkBridge({
     account: app.appId,
     api,
@@ -188,6 +206,8 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
     ...(options.chatFor === undefined ? {} : { chatFor: options.chatFor }),
     markDone,
     onSent,
+    routes,
+    knownGroups,
   });
 
   const standaloneOutbound = new OutboundChannel({
@@ -224,6 +244,8 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
     ...(options.mediaDir === undefined ? {} : { mediaDir: options.mediaDir }),
     ...(options.isOwner === undefined ? {} : { isOwner: options.isOwner }),
     ...(options.onOwner === undefined ? {} : { onOwner: options.onOwner }),
+    knownGroups,
+    chatMembers,
     ...(options.claim === undefined ? {} : { claim: options.claim }),
     markDone,
     ...(options.claimCard === undefined ? {} : { claimCard: options.claimCard }),
@@ -315,9 +337,11 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
     dispose: () => {
       standalone.stop();
       bridge.dispose();
-      // 标题事件是 fire-and-forget；停机时把绑定写入也排空，别丢掉最后一笔。
-      void standalone.drain();
-      void pipeline.drain();
+      // 标题事件、入站队列与状态写入都是 fire-and-forget：停机与换应用时先排空，
+      // 否则旧实例晚到的写会覆盖新实例已经落盘的内容（同 App ID 是同一个文件）。
+      return Promise.all([standalone.drain(), pipeline.drain(), knownGroups.drain(), routes.drain()]).then(
+        () => undefined,
+      );
     },
   };
 }

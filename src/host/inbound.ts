@@ -101,8 +101,26 @@ export function parseMessageEvent(raw: unknown, options: ParseOptions = {}): Inb
   if (messageId === '' || chatId === '') return { kind: 'ignored', reason: '消息缺少 message_id 或 chat_id' };
 
   const sender = asRecord(event.sender);
-  const senderType = asText(sender?.sender_type) === 'app' ? 'bot' : 'user';
-  if (senderType === 'bot') return { kind: 'ignored', reason: '机器人自己发的消息' };
+  const senderKind = asText(sender?.sender_type);
+  // 飞书事实文档写 `user` / `bot`，现有事件与测试里也见过 `app`；两种都按机器人。
+  const senderType: 'user' | 'bot' | undefined =
+    senderKind === 'user' ? 'user' : senderKind === 'app' || senderKind === 'bot' ? 'bot' : undefined;
+  if (senderType === undefined) {
+    return { kind: 'ignored', reason: `发送者类型不认识：${senderKind || '空'}` };
+  }
+  const senderOpenId = asText(asRecord(sender?.sender_id)?.open_id);
+  if (senderType === 'bot') {
+    const botOpenId = options.botOpenId;
+    // 不知道自己的 open_id、或事件没带发送者 open_id 时，分不清自己与别的机器人：
+    // 不能按「不等于是自己」放行，否则机器人自己的回复会自激成群 @。
+    if (botOpenId === undefined || botOpenId === '') {
+      return { kind: 'ignored', reason: '机器人消息的身份未就绪，无法判断是不是自己' };
+    }
+    if (senderOpenId === '') {
+      return { kind: 'ignored', reason: '机器人消息缺少发送者 open_id，无法判断是不是自己' };
+    }
+    if (senderOpenId === botOpenId) return { kind: 'ignored', reason: '机器人自己发的消息' };
+  }
 
   const chatType: LarkChatType = asText(message.chat_type) === 'group' ? 'group' : 'p2p';
   const mentions = parseMentions(message.mentions);
@@ -124,7 +142,7 @@ export function parseMessageEvent(raw: unknown, options: ParseOptions = {}): Inb
     ...(asText(message.parent_id) ? { parentId: asText(message.parent_id) } : {}),
     ...(asText(message.root_id) ? { rootId: asText(message.root_id) } : {}),
     ...(asText(message.thread_id) ? { threadId: asText(message.thread_id) } : {}),
-    senderOpenId: asText(asRecord(sender?.sender_id)?.open_id),
+    senderOpenId,
     senderType,
     mentions,
   };

@@ -12,20 +12,28 @@
 
 import { MAX_FILE_BYTES, MAX_FILES_BYTES, MAX_IMAGE_BYTES, OWNER_FILES_MAX, OWNER_IMAGES_MAX } from '../shared/limits.ts';
 import type { LarkApi } from './lark/api.ts';
+import type { LarkChatMembersApi } from './lark/chat-members.ts';
 import type { LarkLogger } from './lark/connection.ts';
 import type { LarkCardAction, LarkInboundMessage } from './lark/types.ts';
 import type { InboundBody, InboundFileRef, InboundImageRef } from './inbound.ts';
 import { parseCardAction, parseMessageEvent } from './inbound.ts';
-import { pruneInbox, saveInboundMedia } from './inbound-media.ts';
+import { mediaTypeOfName, pruneInbox, sanitizeFileName, saveInboundMedia } from './inbound-media.ts';
 import type { SavedInboundMedia } from './inbound-media.ts';
 import type { LarkBridge } from './bridge.ts';
+import { GROUP_MENTIONS_FEATURE } from './protocol.ts';
 import type { AcceptResult, OwnerFile, OwnerImage, OwnerMessageDraft } from './protocol.ts';
 import type { ClaimOutcome } from './claim.ts';
+import { MentionDirectory } from './mention-directory.ts';
+import { MentionIntake } from './mention-intake.ts';
+import type { MentionTarget } from './mention-source.ts';
 import { extensionOf, sniffImageType } from './media.ts';
 import { addReaction, REACTION_ACK } from './reactions.ts';
+import type { KnownGroupsStore } from './state/known-groups.ts';
 import { SeenStore } from './state/seen.ts';
 
 const TEXT_MAX = 20_000;
+/** 一条群 @ 的图片下载总预算：至少能等到单张图的 30 秒超时，但不能被多张慢图无限拖住。 */
+const MENTION_IMAGE_BUDGET_MS = 30_000;
 
 /** 清理旧附件的最小间隔：每条消息都扫一次目录没必要。 */
 const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
@@ -64,6 +72,10 @@ export interface InboundPipelineOptions {
   claimCard?: (action: LarkCardAction) => boolean | Promise<boolean>;
   /** 没有核心时的去处（独立模式）。 */
   fallback?: (message: LarkInboundMessage, draft: OwnerMessageDraft) => Promise<void>;
+  /** 群 @ 的来源目标；核心声明 group-mentions 并注册成功后由接线层调用 `setMentionTarget`。 */
+  knownGroups?: KnownGroupsStore;
+  /** 解析群 @ 发送者名字与群名；没有群成员端口时名字留空。 */
+  chatMembers?: LarkChatMembersApi;
 }
 
 /** 卡片回调的重推窗口：没有 `event_id` 时用它兜住平台重推，窗口之外允许同一张卡再提交。 */
@@ -86,8 +98,12 @@ export class InboundPipeline {
   readonly #markDone: InboundPipelineOptions['markDone'];
   readonly #claimCard: InboundPipelineOptions['claimCard'];
   readonly #fallback: InboundPipelineOptions['fallback'];
+  readonly #knownGroups: KnownGroupsStore | undefined;
+  readonly #mentions: MentionIntake;
   #chain: Promise<void> = Promise.resolve();
   #prunedAt = 0;
+  /** 「无法判定主人身份」是否已经警告过：避免核心缺能力时每条群 @ 刷一条 warn。 */
+  #undecidedReported = false;
 
   constructor(options: InboundPipelineOptions) {
     this.#api = options.api;
@@ -106,6 +122,22 @@ export class InboundPipeline {
     this.#markDone = options.markDone;
     this.#claimCard = options.claimCard;
     this.#fallback = options.fallback;
+    this.#knownGroups = options.knownGroups;
+    const names = options.chatMembers === undefined
+      ? undefined
+      : new MentionDirectory({ api: options.chatMembers, now: this.#now });
+    // 群 @ 与主人消息分开串行：群图下载/名字查询不阻塞主人的消息。
+    this.#mentions = new MentionIntake({
+      logger: this.#logger,
+      now: this.#now,
+      ...(names === undefined ? {} : { names }),
+      downloadImages: (message, refs, notes) => this.#downloadImages(message, refs, notes, MENTION_IMAGE_BUDGET_MS),
+    });
+  }
+
+  /** 接线层在核心注册来源后注入；撤销来源时传 undefined。 */
+  setMentionTarget(target: MentionTarget | undefined): void {
+    this.#mentions.setTarget(target);
   }
 
   /** 事件入口：同步返回，处理进队列。 */
@@ -117,13 +149,43 @@ export class InboundPipeline {
     }
 
     const { message, body } = parsed;
-    if (this.#isOwner?.(message.senderOpenId) === true) {
+    const groupMentionMode = message.chatType === 'group' && this.#features().includes(GROUP_MENTIONS_FEATURE);
+    if (!groupMentionMode && message.senderType === 'bot') {
+      // 旧核心/未开群 @ 时保持原来的回声判断：所有机器人消息都不进前台。
+      this.#logger.debug?.('机器人消息在群 @ 未启用时忽略', message.messageId);
+      return;
+    }
+    let ownerVerdict: boolean | undefined;
+    if (groupMentionMode) {
+      if (message.senderOpenId === '') {
+        this.#logger.debug?.('群 @ 缺少发送者 open_id，忽略', message.messageId);
+        return;
+      }
+      ownerVerdict = this.#ownerVerdict(message.senderOpenId);
+      if (ownerVerdict === undefined) {
+        // 核心说有这项能力但给不出判定时不能退回本地 owner 缓存猜：那会把非主人放进前台。
+        // 只警告一次：核心缺这项能力时每条 @ 都会走到这里，逐条警告会刷屏；
+        // 但完全不吭声的话，用户只会看到「@ 了机器人没反应」，无从排查。
+        if (this.#undecidedReported) this.#logger.debug?.('群 @ 无法判定主人身份，忽略', message.messageId);
+        else {
+          this.#undecidedReported = true;
+          this.#logger.warn?.('群 @ 无法判定主人身份，已忽略：核心声明了 group-mentions 但 isOwner 不可用', message.messageId);
+        }
+        return;
+      }
+      this.#undecidedReported = false;
+    }
+
+    const fromOwner = groupMentionMode ? ownerVerdict === true : this.#ownerVerdict(message.senderOpenId) === true;
+    if (fromOwner) {
       this.#onOwner?.(message.senderOpenId, message.chatId, message.chatType);
     }
-    const owner = this.#ownerOpenId();
-    if (owner !== undefined && owner !== '' && message.senderOpenId !== owner) {
-      this.#logger.debug?.('非主人消息，忽略', message.senderOpenId);
-      return;
+    if (!groupMentionMode) {
+      const owner = this.#ownerOpenId();
+      if (owner !== undefined && owner !== '' && message.senderOpenId !== owner) {
+        this.#logger.debug?.('非主人消息，忽略', message.senderOpenId);
+        return;
+      }
     }
 
     // 去重按 message_id（官方明确不要用 event_id）。
@@ -133,6 +195,22 @@ export class InboundPipeline {
       return;
     }
 
+    if (groupMentionMode) {
+      // `Delivery.group` 只允许发到收到过 @ 的群：主人与非主人的群 @ 都算。
+      const recorded = this.#knownGroups?.remember(message.chatId);
+      if (recorded !== undefined) {
+        void recorded.catch((error: unknown) => {
+          this.#logger.warn?.('记录已知群失败', error instanceof Error ? error.message : String(error));
+        });
+      }
+      if (ownerVerdict === true) this.#enqueueOwner(key, message, body);
+      else this.#mentions.enqueue(message, body, () => this.#seen.release(key));
+      return;
+    }
+    this.#enqueueOwner(key, message, body);
+  }
+
+  #enqueueOwner(key: string, message: LarkInboundMessage, body: InboundBody): void {
     this.#enqueue(async () => {
       try {
         await this.#processMessage(message, body);
@@ -144,6 +222,16 @@ export class InboundPipeline {
     });
   }
 
+  /** 核心主人判定是权威；缺失/抛错都算「无法判定」，不能当主人。 */
+  #ownerVerdict(sender: string): boolean | undefined {
+    try {
+      const verdict = this.#isOwner?.(sender);
+      return typeof verdict === 'boolean' ? verdict : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   /** 卡片回调入口：同样只解析与去重，作答进队列。 */
   handleCardAction(envelope: unknown): void {
     const action = parseCardAction(envelope);
@@ -152,9 +240,16 @@ export class InboundPipeline {
       return;
     }
 
+    // 作答人必须是主人：本地镜像只在单聊写入，主人「从没私聊过、只在群里 @ 过」时它是空的，
+    // 而群里的卡片任何成员都点得到，所以此时交给核心 `isOwner` 裁决，给不出结论就拒绝。
     const owner = this.#ownerOpenId();
-    if (owner !== undefined && owner !== '' && action.operatorOpenId !== owner) {
-      this.#logger.debug?.('非主人卡片回调，忽略', action.operatorOpenId);
+    const operator = action.operatorOpenId;
+    const allowed =
+      owner !== undefined && owner !== ''
+        ? operator === owner
+        : operator !== '' && this.#ownerVerdict(operator) === true;
+    if (!allowed) {
+      this.#logger.debug?.('非主人卡片回调，忽略', operator);
       return;
     }
 
@@ -185,8 +280,9 @@ export class InboundPipeline {
   }
 
   /** 等队列清空（测试与停机用）。 */
-  drain(): Promise<void> {
-    return this.#chain;
+  async drain(): Promise<void> {
+    await this.#chain;
+    await this.#mentions.drain();
   }
 
   #enqueue(work: () => Promise<void>): void {
@@ -271,6 +367,7 @@ export class InboundPipeline {
       messageId: `${message.chatId}:${message.messageId}`,
       sender: message.senderOpenId,
       chatId: message.chatId,
+      chatType: message.chatType,
       text: text.slice(0, TEXT_MAX),
       at: message.createTime > 0 ? message.createTime : this.#now(),
       ...(message.parentId === undefined ? {} : { replyTo: message.parentId }),
@@ -330,9 +427,19 @@ export class InboundPipeline {
     });
   }
 
-  async #downloadImages(message: LarkInboundMessage, refs: readonly InboundImageRef[], notes: string[]): Promise<OwnerImage[]> {
+  async #downloadImages(
+    message: LarkInboundMessage,
+    refs: readonly InboundImageRef[],
+    notes: string[],
+    budgetMs?: number,
+  ): Promise<OwnerImage[]> {
     const images: OwnerImage[] = [];
+    const deadline = budgetMs === undefined ? undefined : this.#now() + budgetMs;
     for (const ref of refs.slice(0, OWNER_IMAGES_MAX)) {
+      if (deadline !== undefined && this.#now() >= deadline) {
+        notes.push('（图片下载总时长超出预算，其余图片未接收）');
+        break;
+      }
       try {
         const resource = await this.#api.downloadResource({
           messageId: message.messageId,
@@ -390,26 +497,4 @@ export class InboundPipeline {
     return files;
   }
 
-}
-
-/** 文件名只留叶子名，去掉控制字符与路径分隔符（协议要求）。 */
-export function sanitizeFileName(name: string): string {
-  const leaf = name.split(/[/\\]/).pop() ?? '';
-  const cleaned = leaf.replace(/[\u0000-\u001f\u007f]/g, '').trim();
-  if (cleaned === '' || cleaned === '.' || cleaned === '..') return '未命名文件';
-  // 按码点截断，避免把代理对切成半个字符。
-  return Array.from(cleaned).slice(0, 200).join('');
-}
-
-function mediaTypeOfName(name: string): string | undefined {
-  const lower = name.toLowerCase();
-  if (lower.endsWith('.png')) return 'image/png';
-  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
-  if (lower.endsWith('.webp')) return 'image/webp';
-  if (lower.endsWith('.gif')) return 'image/gif';
-  if (lower.endsWith('.pdf')) return 'application/pdf';
-  if (lower.endsWith('.json')) return 'application/json';
-  if (lower.endsWith('.md')) return 'text/markdown';
-  if (lower.endsWith('.txt') || lower.endsWith('.log')) return 'text/plain';
-  return undefined;
 }

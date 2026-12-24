@@ -4,6 +4,8 @@ import { test } from 'node:test';
 import { createLarkBridge } from '../../src/host/bridge.ts';
 import type { LarkApi } from '../../src/host/lark/api.ts';
 import type { LarkLogger } from '../../src/host/lark/connection.ts';
+import type { InboundRouteStore } from '../../src/host/state/inbound-routes.ts';
+import type { KnownGroupsStore } from '../../src/host/state/known-groups.ts';
 import type { SentMessageRecord } from '../../src/host/state/sent.ts';
 import type {
   AcceptResult,
@@ -30,6 +32,7 @@ interface Fixture {
   patches: unknown[];
   api: LarkApi;
   sentChatIds: string[];
+  replyTargets: string[];
   contents: string[];
   /** 每次出站调用的消息类型，用来区分「一张卡」与「卡片 + 图片消息」。 */
   msgTypes: () => readonly string[];
@@ -52,11 +55,14 @@ function fixture(
     onSent?: (record: SentMessageRecord) => void;
     /** 让图片上传失败，验证交付路径的内嵌降级。 */
     uploadFails?: boolean;
+    knownGroups?: KnownGroupsStore;
+    routes?: InboundRouteStore;
   } = {},
 ): Fixture {
   const operations: NativeOperation[] = [];
   const patches: unknown[] = [];
   const sentChatIds: string[] = [];
+  const replyTargets: string[] = [];
   const contents: string[] = [];
   const msgTypes: string[] = [];
   let current: Delivery | null = null;
@@ -75,10 +81,10 @@ function fixture(
     },
     async replyMessage(input) {
       sequence += 1;
+      replyTargets.push(input.messageId);
       contents.push(input.content);
       msgTypes.push(input.msgType);
       operations.push({ kind: 'send', deliveryId: current?.id ?? '', ...(current?.stream === undefined ? {} : { streamId: current.stream.id }) });
-      assert.equal(input.messageId, 'om_known');
       return { messageId: `om_${sequence}` };
     },
     async patchCard(input) {
@@ -110,6 +116,8 @@ function fixture(
     ...(options.markDone === undefined ? {} : { markDone: options.markDone }),
     ...(options.logger === undefined ? {} : { logger: options.logger }),
     ...(options.onSent === undefined ? {} : { onSent: options.onSent }),
+    ...(options.knownGroups === undefined ? {} : { knownGroups: options.knownGroups }),
+    ...(options.routes === undefined ? {} : { routes: options.routes }),
   });
 
   const provider: BridgeProvider = {
@@ -135,6 +143,7 @@ function fixture(
     patches,
     api,
     sentChatIds,
+    replyTargets,
     contents,
     msgTypes: () => msgTypes,
     attach: (handle) => bridge.attach(handle),
@@ -283,7 +292,7 @@ test('桥：过期交付不产生平台调用', async () => {
 });
 
 test('桥：只有引用过我们收到的消息时才用 reply', async () => {
-  const { provider, operations, setReply } = fixture();
+  const { provider, operations, replyTargets, setReply } = fixture();
 
   // 核心回引用的是桥自己的 messageId，不是平台 id。
   await provider.deliver({ ...DELIVERY, id: 'dlv_unknown', inReplyTo: 'oc_chat:om_unknown' });
@@ -293,6 +302,7 @@ test('桥：只有引用过我们收到的消息时才用 reply', async () => {
   setReply('om_known');
   await provider.deliver({ ...DELIVERY, id: 'dlv_known', inReplyTo: 'oc_chat:om_known' });
   assert.equal(operations().length, 2);
+  assert.deepEqual(replyTargets, ['om_known']);
 });
 
 const SESSION_REF = [{ kind: 'session' as const, id: 's_1', title: '会话一' }];
@@ -930,12 +940,12 @@ test('桥：发送失败或 completes 里的 id 查不到映射时不补 DONE', 
   });
   setReply('om_known');
 
-  // 收件人翻译不出会话：交付失败，只留「收到」。
+  // 入站引用查不到、收件人也翻译不出会话：交付失败，只留「收到」。
   const failed = await provider.deliver({
     ...DELIVERY,
     id: 'dlv_fail',
     recipient: 'ou_nobody',
-    inReplyTo: 'oc_chat:om_known',
+    inReplyTo: 'oc_chat:om_never_received',
     completes: ['oc_chat:om_known'],
     stream: { id: 's2', revision: 1, final: true },
   });

@@ -10,6 +10,9 @@
 
 export const PROTOCOL_V1 = 'my-superagent/v1';
 
+/** 核心声明支持群 @ 时携带的 feature 名。 */
+export const GROUP_MENTIONS_FEATURE = 'group-mentions';
+
 export type DeliveryIntent = 'action' | 'confirm' | 'result' | 'progress' | 'digest';
 
 export interface InteractionOption {
@@ -73,6 +76,12 @@ export interface DeliveryImage {
   alt?: string;
 }
 
+/** 群回复的目标。`chat` 是群 id，`replyTo` 是平台消息 id（不是入站草稿的 messageId）。 */
+export interface DeliveryGroup {
+  chat: string;
+  replyTo?: string;
+}
+
 export interface Delivery {
   protocol: string;
   id: string;
@@ -94,6 +103,8 @@ export interface Delivery {
    */
   completes?: readonly string[];
   images?: readonly DeliveryImage[];
+  /** 群会话的回复：发到指定群，可引用群里的某条消息。 */
+  group?: DeliveryGroup;
 }
 
 export interface Receipt {
@@ -122,6 +133,8 @@ export interface BridgeCapabilities {
   nativeCommands: boolean;
   quoteReply?: boolean;
   quotas?: readonly { scope: 'bot' | 'conversation'; max: number; windowMs: number }[];
+  /** 群 @ 的能力：是否接收其他机器人的 @。 */
+  groupMentions?: { bots: boolean };
   outbound: {
     requiresPriorInbound: boolean;
     windowMs?: number;
@@ -134,6 +147,8 @@ export interface BridgeCapabilities {
      * 兜住上传失败与卡片装不下两种情况下的说明文字。
      */
     inlineImages?: boolean;
+    /** 能按 `Delivery.group` 发回群；群回复图片还要求 `images: true`。 */
+    groupReply?: boolean;
   };
 }
 
@@ -168,12 +183,62 @@ export interface OwnerFile {
   data: string;
 }
 
+export interface SignalActor {
+  id: string;
+  name?: string;
+}
+
+/** 一条群 @ 的上下文（核心协议 `SignalDraft.group`）。 */
+export interface SignalGroup {
+  /** 注册到核心的桥 id（`lark:<account>`），不是来源 id。 */
+  bridge: string;
+  chat: string;
+  chatName?: string;
+  message: string;
+  senderKind: 'user' | 'bot';
+  senderName?: string;
+  quoted?: string;
+  /** 拍平后的完整正文；`summary` 只是摘要。 */
+  text: string;
+  images?: readonly OwnerImage[];
+}
+
+/** 外部来源上报给核心的信号草稿（`my-superagent/v1` 的可选群字段）。 */
+export interface SignalDraft {
+  sourceEventId: string;
+  kind: string;
+  occurredAt: number;
+  subject: string;
+  summary: string;
+  actor?: SignalActor;
+  payload?: Record<string, unknown>;
+  group?: SignalGroup;
+}
+
+export type SignalEmitResult =
+  | { accepted: true; id: string; duplicate: boolean }
+  | { accepted: false; reason: string };
+
+export interface SourceProvider {
+  id: string;
+  protocol: readonly string[];
+  kinds: readonly string[];
+}
+
+export interface SourceHandle {
+  readonly id: string;
+  emit(draft: SignalDraft): Promise<SignalEmitResult>;
+  dispose(): void;
+}
+
 export interface OwnerMessageDraft {
   /** 渠道内唯一的去重键。 */
   messageId: string;
   sender: string;
   /** 消息所在会话。**桥内部使用**：协议 v1 没有这个字段，核心解析时会忽略。 */
   chatId?: string;
+  /** 会话类型。**桥内部使用**：核心解析时会忽略；只用于区分群 @ 与单聊的路由。 */
+  chatType?: 'p2p' | 'group';
   text: string;
   at: number;
   replyTo?: string;
@@ -213,8 +278,10 @@ export interface Registry<P, H> {
   register(provider: P): H;
 }
 
-/** 宿主注入的核心服务：只声明我们用到的两个入口。 */
+/** 宿主注入的核心服务：只声明我们用到的入口。 */
 export interface MySuperagentService {
   readonly protocol: { versions: readonly string[]; features?: readonly string[] };
   readonly bridges: Registry<BridgeProvider, BridgeHandle>;
+  /** 群 @ 来源注册表；旧核心没有这个入口。 */
+  readonly sources?: Registry<SourceProvider, SourceHandle>;
 }

@@ -36,7 +36,8 @@ export interface RuntimeDeps {
   /** 事件去向；未装配时事件被丢弃并记一条日志。 */
   sink?: LarkEventSink;
   /** 凭据变化（启动、面板保存、清除）：入口据此重建整套对象。 */
-  onChange?: (change: RuntimeChange) => void;
+  /** 可以返回 Promise：重建连接现在是异步的（要等旧栈排空），调用方要能等它。 */
+  onChange?: (change: RuntimeChange) => void | Promise<void>;
   /** 设置变化（启动、面板保存）：入口据此决定接核心还是走独立模式。 */
   onSettings?: (settings: LocalSettings) => void;
   /** 初次启动失败后的重试基数（毫秒），默认 5000；测试可调小。 */
@@ -90,7 +91,7 @@ export class LarkRuntime {
     this.#settings = await this.#deps.settings.load();
     this.#deps.onSettings?.(this.#settings);
     this.#credentials = await this.#deps.credentials.load();
-    this.#deps.onChange?.({ app: this.#credentials });
+    await this.#deps.onChange?.({ app: this.#credentials });
     if (this.#shouldConnect()) {
       await this.#connect();
     }
@@ -98,11 +99,11 @@ export class LarkRuntime {
   }
 
   /** 停用 / 卸载：断开连接，不再接受事件。 */
-  stop(): void {
+  async stop(): Promise<void> {
     this.#stopped = true;
     this.#disconnect();
     this.#stopWatchdog();
-    this.#deps.onChange?.({ app: null });
+    await this.#deps.onChange?.({ app: null });
   }
 
   /** 插件当前是否在收消息：启用 && 有凭据 && 未停机。 */
@@ -140,7 +141,7 @@ export class LarkRuntime {
     if (sameCredentials(previous, this.#credentials)) return;
     // 连接是按旧凭据建的，必须重建；只走 #reconcile 会因为「已有连接」而什么都不做。
     this.#disconnect();
-    this.#deps.onChange?.({ app: this.#credentials });
+    await this.#deps.onChange?.({ app: this.#credentials });
     await this.#reconcile();
   }
 

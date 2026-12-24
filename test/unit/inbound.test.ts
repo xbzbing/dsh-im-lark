@@ -12,7 +12,7 @@ interface MessageInput {
   createTime?: string;
   parentId?: string;
   rootId?: string;
-  senderType?: 'user' | 'app';
+  senderType?: string;
   senderOpenId?: string;
   mentions?: unknown[];
 }
@@ -66,9 +66,52 @@ test('入站：引用回复带回 parent_id 与 root_id', () => {
 });
 
 test('入站：机器人自己发的消息被忽略（防止自激）', () => {
-  const parsed = parseMessageEvent(event({ senderType: 'app' }));
+  const parsed = parseMessageEvent(
+    event({ senderType: 'app', senderOpenId: 'ou_bot' }),
+    { botOpenId: 'ou_bot' },
+  );
   assert.equal(parsed.kind, 'ignored');
   if (parsed.kind === 'ignored') assert.match(parsed.reason, /机器人/);
+});
+
+test('入站：其他机器人的群 @ 不再当自己，sender_type 的 app / bot 两种写法都认', () => {
+  const mentions = [{ key: '@_user_1', id: { open_id: 'ou_bot' }, name: '小助手', mentioned_type: 'bot' }];
+  for (const senderType of ['app', 'bot']) {
+    const parsed = parseMessageEvent(
+      event({
+        chatType: 'group',
+        senderType,
+        senderOpenId: 'ou_other_bot',
+        mentions,
+        content: JSON.stringify({ text: '@_user_1 帮我看看' }),
+      }),
+      { botOpenId: 'ou_bot' },
+    );
+    assert.equal(parsed.kind, 'message', `${senderType} 应被当成其他机器人`);
+    if (parsed.kind !== 'message') continue;
+    assert.equal(parsed.message.senderType, 'bot');
+    assert.equal(parsed.message.senderOpenId, 'ou_other_bot');
+    assert.equal(parsed.body.text, '帮我看看');
+  }
+});
+
+test('入站：不知道自己的 open_id、缺发送者 open_id 或类型不认识时 fail closed', () => {
+  const mentions = [{ key: '@_user_1', id: { open_id: 'ou_bot' }, mentioned_type: 'bot' }];
+  const cases = [
+    parseMessageEvent(event({ chatType: 'group', senderType: 'app', senderOpenId: 'ou_other_bot', mentions })),
+    parseMessageEvent(
+      (() => {
+        const raw = event({ chatType: 'group', senderType: 'app', mentions }) as {
+          event: { sender: { sender_id: { open_id?: string } } };
+        };
+        delete raw.event.sender.sender_id.open_id;
+        return raw;
+      })(),
+      { botOpenId: 'ou_bot' },
+    ),
+    parseMessageEvent(event({ chatType: 'group', senderType: 'system', mentions }), { botOpenId: 'ou_bot' }),
+  ];
+  for (const parsed of cases) assert.equal(parsed.kind, 'ignored');
 });
 
 test('入站：群消息没有 @机器人 时忽略', () => {

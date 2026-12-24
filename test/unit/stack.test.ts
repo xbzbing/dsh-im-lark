@@ -6,6 +6,7 @@ import type { LarkApi } from '../../src/host/lark/api.ts';
 import { createLarkStack } from '../../src/host/stack.ts';
 import { DirectBindingStore, OwnerStore } from '../../src/host/state/direct.ts';
 import { ListingStore } from '../../src/host/state/listing.ts';
+import { KnownGroupsStore } from '../../src/host/state/known-groups.ts';
 import { SentMessageStore } from '../../src/host/state/sent.ts';
 import { withTempDir } from './helpers/temp.ts';
 
@@ -62,7 +63,7 @@ async function withStack(
     try {
       await run({ stack, reactions });
     } finally {
-      stack.dispose();
+      await stack.dispose();
     }
   });
 }
@@ -189,7 +190,7 @@ test('栈：主动发消息、图片与文件都给主人；没有主人时返�
       assert.equal(file.ok, true);
       assert.equal(file.messagesSent, 1);
     } finally {
-      stack.dispose();
+      await stack.dispose();
     }
   });
 });
@@ -258,7 +259,60 @@ test('栈：工具发送与核心交付登记进同一份登记表（onSent 接�
       assert.equal(afterGroup[0]!.chatId, 'oc_group', '群发登记的是群 chatId，不是主人的单聊');
       assert.equal(afterGroup[0]!.messageId, `om_${sequence}`);
     } finally {
-      stack.dispose();
+      await stack.dispose();
     }
+  });
+});
+
+test('栈：dispose 会等状态写入排空，旧实例不会覆盖新实例', async () => {
+  await withTempDir(async (dir) => {
+    const config = normalizePluginConfig({});
+    const reactions: Array<{ messageId: string; emojiType: string }> = [];
+    const make = () => createLarkStack({
+      app: { appId: 'cli_test', appSecret: 'secret', domain: 'feishu' },
+      config,
+      logger: {},
+      dataDir: dir.path,
+      settings: () => defaultSettings(config),
+      bindings: new DirectBindingStore({ dataDir: dir.path }),
+      owners: new OwnerStore({ dataDir: dir.path }),
+      listing: new ListingStore({ dataDir: dir.path }),
+      controller: () => null,
+      createApi: () => fakeApi(reactions),
+      // 只有声明了群 @ 才会记录已知群；这里不给来源，信号会被丢掉，但写入照旧发生。
+      features: () => ['group-mentions'],
+      isOwner: () => false,
+    });
+
+    const mentionIn = (chatId: string, messageId: string): unknown => ({
+      schema: '2.0',
+      header: { event_id: `ev_${messageId}`, event_type: 'im.message.receive_v1' },
+      event: {
+        sender: { sender_id: { open_id: 'ou_member' }, sender_type: 'user' },
+        message: {
+          message_id: messageId,
+          chat_id: chatId,
+          chat_type: 'group',
+          message_type: 'text',
+          content: JSON.stringify({ text: '群里 @ 机器人' }),
+          create_time: '1760000000000',
+          mentions: [{ key: '@_user_1', id: { open_id: 'ou_bot' }, name: '机器人', mentioned_type: 'bot' }],
+        },
+      },
+    });
+
+    // 旧实例收到一条群 @ 后立刻停机：remember 是 fire-and-forget，dispose 必须等它落盘。
+    const oldStack = make();
+    oldStack.pipeline.handleMessage(mentionIn('oc_old', 'om_old'));
+    await oldStack.dispose();
+
+    // 新实例复用同一个 App ID，也就是同一个状态文件。
+    const newStack = make();
+    newStack.pipeline.handleMessage(mentionIn('oc_new', 'om_new'));
+    await newStack.dispose();
+
+    const groups = new KnownGroupsStore({ dataDir: dir.path, appId: 'cli_test' });
+    assert.equal(await groups.has('oc_old'), true, '旧实例排空后写入的群要留下');
+    assert.equal(await groups.has('oc_new'), true, '新实例的写入不能被旧实例覆盖');
   });
 });

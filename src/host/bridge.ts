@@ -11,15 +11,19 @@
 import { DEFAULT_MAX_TEXT_CHARS } from '../shared/limits.ts';
 import { InteractionStore, MAX_ANSWER_QUESTIONS, answerFromAction, isAnswerable, renderAnsweredCard, renderDeliveryCard, renderRejectedCard, renderRetryCard, renderSupersededCard, cardFits } from './cards.ts';
 import type { Card } from './cards.ts';
-import { errorText, failure, renderFallbackText } from './bridge-text.ts';
+import { errorText, failedReceipt, failure, renderFallbackText } from './bridge-text.ts';
+import { deliverGroupReply } from './group-delivery.ts';
 import { prepareDeliveryImages } from './inline-delivery.ts';
 import type { PreparedDelivery } from './inline-delivery.ts';
 import type { LarkApi } from './lark/api.ts';
 import type { LarkLogger } from './lark/connection.ts';
 import type { LarkCardAction } from './lark/types.ts';
 import { extensionOf } from './media.ts';
+import { inlineMentionReason } from './mention-guard.ts';
 import { OutboundChannel } from './outbound.ts';
 import { PROTOCOL_V1 } from './protocol.ts';
+import { InboundRouteStore } from './state/inbound-routes.ts';
+import { KnownGroupsStore } from './state/known-groups.ts';
 import type { SentMessageRecord } from './state/sent.ts';
 import type {
   AcceptResult,
@@ -52,9 +56,15 @@ const CAPABILITIES: BridgeCapabilities = {
   nativeCommands: false,
   quoteReply: true,
   quotas: Object.freeze([Object.freeze({ scope: 'conversation', max: 5, windowMs: 1_000 })]),
+  groupMentions: Object.freeze({ bots: true }),
   // `inlineImages`：正文里的锚点会被换成 `image_key`，图片与文字落在同一张卡片里。
   // 声明它以后核心不再发降级正文，说明文字由桥自己给（见 `inline-delivery.ts`）。
-  outbound: Object.freeze({ requiresPriorInbound: false, images: true, inlineImages: true }),
+  outbound: Object.freeze({
+    requiresPriorInbound: false,
+    images: true,
+    inlineImages: true,
+    groupReply: true,
+  }),
 };
 
 export const LARK_CAPABILITIES: BridgeCapabilities = Object.freeze(CAPABILITIES);
@@ -77,6 +87,10 @@ export interface BridgeDeps {
   markDone?: (platformMessageId: string) => void;
   /** 核心交付发出的消息登记（撤回用）；与独立模式共用同一份登记表。 */
   onSent?: (record: SentMessageRecord) => void;
+  /** 群 @ 回复路由（`messageId` → 原会话）；不传时用内存表。 */
+  routes?: InboundRouteStore;
+  /** 收到过 @ 的已知群；不传时用内存表。 */
+  knownGroups?: KnownGroupsStore;
 }
 
 export interface LarkBridge {
@@ -114,13 +128,14 @@ const TERMINAL_REJECTS = new Set<RejectReason>(['unknown', 'expired', 'wrong-bri
 
 /** 已交付记录与流式修订的内存上限：长跑进程不能让它们无限涨。 */
 const MAX_DELIVERED = 2_000;
-/** 入站引用表与「收件人 → 会话」表的上限。 */
-const MAX_INBOUND = 500;
+/** 「收件人 → 会话」表的上限；跨重启的入站路由在 `InboundRouteStore`。 */
 const MAX_SENDER_CHATS = 50;
 
 export function createLarkBridge(deps: BridgeDeps): LarkBridge {
   const now = deps.now ?? Date.now;
   const logger = deps.logger ?? {};
+  const routes = deps.routes ?? new InboundRouteStore();
+  const knownGroups = deps.knownGroups ?? new KnownGroupsStore();
   const interactions = new InteractionStore();
   // 一个通道服务所有会话：幂等表按 deliveryId 建，与聊天无关。
   const outbound = new OutboundChannel({
@@ -151,8 +166,6 @@ export function createLarkBridge(deps: BridgeDeps): LarkBridge {
   const streams = new Map<string, { revision: number; messageId: string; quoted: boolean }>();
   /** 卡片装不下的流：已用分条消息发过一次，后续修订不再原地 PATCH，避免消息瀑布。 */
   const detachedStreams = new Map<string, string>();
-  /** 核心回引用的 `messageId` → 平台消息 id（有界）。 */
-  const inbound = new Map<string, string>();
   /** 收件人（核心传的是 sender/open_id）→ 最近一次说话的会话 id（有界）。 */
   const senderChats = new Map<string, string>();
 
@@ -176,8 +189,19 @@ export function createLarkBridge(deps: BridgeDeps): LarkBridge {
       return failure(deliveryId, 'window-closed', '交付已过期，未发送');
     }
 
+    // 群会话的回复走独立路径：一次性文本/图片，不参与流式、交互与入站引用映射。
+    if (delivery.group !== undefined) {
+      return deliverGroupReply(delivery, {
+        outbound,
+        knownGroups,
+        logger,
+        // replyTo 是平台消息 id（不是草稿去重键），按平台 id 反查会话。
+        lookupRoute: (platformMessageId) => routes.lookupByPlatformMessage(platformMessageId),
+      });
+    }
+
     // 本次交付完成的原消息；只在平台确认发送/更新成功后打（判据见 completionTargets）。
-    const doneTargets = completionTargets(delivery);
+    const doneTargets = await completionTargets(delivery);
     const markDone = (): void => {
       for (const target of doneTargets) deps.markDone?.(target);
     };
@@ -229,12 +253,19 @@ export function createLarkBridge(deps: BridgeDeps): LarkBridge {
       }
     }
 
-    const chatId = chatOf(delivery.recipient);
+    const route = await routeOf(delivery.inReplyTo);
+    const chatId = route?.chatId ?? chatOf(delivery.recipient);
     if (chatId === undefined) {
       return failure(deliveryId, 'other', '收件人没有可用的会话：先让主人给机器人发一条消息');
     }
+    // 主人群 @ 的回复经 inReplyTo 走普通交付（可以带交互卡，主人作答）；但只要目标是
+    // 已知群，正文里的 `<at>` 一样会真的点名，所以和 Delivery.group 用同一套判定。
+    if (route !== undefined && (await isKnownGroup(chatId))) {
+      const problem = inlineMentionReason(delivery.body) ?? inlineMentionReason(delivery.title);
+      if (problem !== undefined) return failure(deliveryId, 'other', `群回复正文${problem}`);
+    }
 
-    const replyTarget = delivery.inReplyTo === undefined ? undefined : inbound.get(delivery.inReplyTo);
+    const replyTarget = route?.platformMessageId;
     // 引用气泡已经定位到原消息，卡片里不用再列一遍 `refs`（见 presented）。
     const quoted = replyTarget !== undefined;
     const prepared = await prepare();
@@ -270,17 +301,8 @@ export function createLarkBridge(deps: BridgeDeps): LarkBridge {
       return failure(deliveryId, 'other', errorText(error));
     }
 
-    if (receipt.errorCode !== undefined) {
-      return {
-        deliveryId,
-        status: 'failed',
-        ...(receipt.messageIds[0] === undefined ? {} : { bridgeMessageId: receipt.messageIds[0] }),
-        ...(receipt.messageIds.length === 0 ? {} : { bridgeMessageIds: receipt.messageIds }),
-        messagesSent: receipt.messagesSent,
-        errorCode: receipt.errorCode,
-        ...(receipt.error === undefined ? {} : { error: receipt.error }),
-      };
-    }
+    const errorCode = receipt.errorCode;
+    if (errorCode !== undefined) return failedReceipt(deliveryId, { ...receipt, errorCode });
     // 回答送达成功才补 DONE；发送失败只留「收到」，不给假信号。
     markDone();
 
@@ -345,17 +367,38 @@ export function createLarkBridge(deps: BridgeDeps): LarkBridge {
    * 旧核心不发这个字段 → 空数组 → 不打完成标记（漏打优于误打）。一条交付可能完成多条
    * 消息（宿主把连发的几条并成一轮），所以返回数组逐个打。
    */
-  function completionTargets(delivery: Delivery): string[] {
+  async function completionTargets(delivery: Delivery): Promise<string[]> {
     const targets: string[] = [];
     for (const id of delivery.completes ?? []) {
       // 核心给的是入站草稿的 messageId，要翻成平台消息 id；查不到就不打。
-      // 常见原因：插件重启后入站映射被淘汰（有界 FIFO）、核心契约漂移。留一条调试日志，
+      // 常见原因：入站路由过期/被淘汰、核心契约漂移。留一条调试日志，
       // 否则「少打了一个 DONE」在线上无从排查（不打对用户无害，但说不清为什么）。
-      const platformId = inbound.get(id);
-      if (platformId !== undefined) targets.push(platformId);
+      const route = await routeOf(id);
+      if (route !== undefined) targets.push(route.platformMessageId);
       else logger.debug?.('完成标记找不到对应的平台消息，跳过', id);
     }
     return targets;
+  }
+
+  /** 路由读取失败只当没找到：过期或坏状态文件不能让整条交付抛错。 */
+  async function routeOf(key: string | undefined): Promise<{ chatId: string; platformMessageId: string } | undefined> {
+    if (key === undefined || key === '') return undefined;
+    try {
+      return await routes.lookup(key);
+    } catch (error) {
+      logger.warn?.('读取入站回复路由失败', errorText(error));
+      return undefined;
+    }
+  }
+
+  /** 已知群判定失败只当「不是群」：这里只是加防护，不能让正常的私聊交付失败。 */
+  async function isKnownGroup(chatId: string): Promise<boolean> {
+    try {
+      return await knownGroups.has(chatId);
+    } catch (error) {
+      logger.warn?.('校验已知群失败', errorText(error));
+      return false;
+    }
   }
 
   /** 核心传的是 sender/open_id；飞书发消息要 chat_id，用入站学到的映射翻译。 */
@@ -475,11 +518,23 @@ export function createLarkBridge(deps: BridgeDeps): LarkBridge {
 
   async function receive(message: OwnerMessageDraft): Promise<AcceptResult> {
     // 先记映射再交核心：核心可能在 receive 返回后立刻回交付。
-    if (message.chatId !== undefined && message.chatId !== '' && message.sender !== '') {
+    // 单聊的「发送者 → 会话」只在内存里记；群消息不能覆盖这个默认目标。
+    if (message.chatType !== 'group' && message.chatId !== undefined && message.chatId !== '' && message.sender !== '') {
       remember(senderChats, message.sender, message.chatId, MAX_SENDER_CHATS);
     }
-    if (message.platformMessageId !== undefined && message.platformMessageId !== '') {
-      remember(inbound, message.messageId, message.platformMessageId, MAX_INBOUND);
+    if (
+      message.chatId !== undefined &&
+      message.chatId !== '' &&
+      message.platformMessageId !== undefined &&
+      message.platformMessageId !== ''
+    ) {
+      try {
+        await routes.remember(message.messageId, message.chatId, message.platformMessageId, {
+          persist: message.chatType === 'group',
+        });
+      } catch (error) {
+        logger.warn?.('记录入站回复路由失败', errorText(error));
+      }
     }
     if (coreHandle === null) return { accepted: false, reason: 'unknown' };
     return coreHandle.receive(message);

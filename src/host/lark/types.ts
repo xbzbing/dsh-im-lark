@@ -66,7 +66,10 @@ export interface LarkInboundMessage {
   rootId?: string;
   threadId?: string;
   senderOpenId: string;
-  /** `user` 或 `bot`：机器人自己发的消息要跳过，避免自激。 */
+  /**
+   * `user` 或 `bot`（平台也写 `app`）。机器人不再一律丢弃：解析层按自己的
+   * `open_id` 排除自己，再让调用方决定其他机器人的群 @ 怎么处理。
+   */
   senderType: 'user' | 'bot';
   mentions: readonly LarkMention[];
 }
