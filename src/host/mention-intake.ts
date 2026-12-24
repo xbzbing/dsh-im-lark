@@ -92,6 +92,13 @@ export class MentionIntake {
       now: this.#now(),
       ...identity,
     });
+    // 下载群图/查名字期间核心可能断开或切换模式：来源已撤销就不要再往旧句柄里塞。
+    // 与「来源未注册」一致：只记日志、不归还去重名额——来源停用期间丢掉的 @ 不该在
+    // 恢复后集中补报（写完的正文已经过时，平台重推也只有有限次）。
+    if (this.#target !== target) {
+      this.#logger.debug?.('群 @ 来源已撤销，丢弃在途信号', message.messageId);
+      return;
+    }
     const result = await target.emit(draft);
     if (!result.accepted) this.#logger.debug?.('群 @ 信号未被核心接受', result.reason);
   }

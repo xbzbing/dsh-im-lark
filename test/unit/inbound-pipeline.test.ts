@@ -27,6 +27,8 @@ interface SetupOptions {
   reactionFails?: boolean;
   now?: () => number;
   onDownload?: () => void;
+  /** 让某张图「下载中」挂住：用来验证群与群之间不会互相阻塞。 */
+  downloadGate?: (fileKey: string) => Promise<void> | undefined;
   chatMembers?: LarkChatMembersApi;
   knownGroups?: KnownGroupsStore;
   mentionTarget?: { bridgeId?: string; emit?: (draft: SignalDraft) => Promise<SignalEmitResult> } | null;
@@ -69,6 +71,8 @@ function setup(options: SetupOptions = {}) {
     async downloadResource({ type, fileKey }) {
       downloads.push({ type, key: fileKey });
       options.onDownload?.();
+      const gate = options.downloadGate?.(fileKey);
+      if (gate !== undefined) await gate;
       if (options.downloadFails === true) throw new Error('下载失败');
       return { bytes: options.imageBytes ?? PNG, contentType: 'image/png' };
     },
@@ -854,4 +858,127 @@ test('流水线：群 @ 来源未注册时不发信号，也不影响主人消�
   assert.deepEqual(received, []);
   assert.deepEqual(emitted, []);
   assert.deepEqual(reactions, []);
+});
+
+test('流水线：同群群 @ 按到达顺序处理，前一条失败不影响后一条', async () => {
+  const order: string[] = [];
+  const { pipeline, emitted } = setup({
+    features: GROUP_FEATURES,
+    botOpenId: 'ou_bot',
+    isOwner: () => false,
+    mentionTarget: {
+      emit: async (draft) => {
+        order.push(draft.summary);
+        if (order.length === 1) throw new Error('核心暂时不可用');
+        emitted.push(draft);
+        return { accepted: true, id: 'sig_1', duplicate: false };
+      },
+    },
+  });
+  for (const text of ['第一条', '第二条']) {
+    pipeline.handleMessage(messageEvent({
+      chatType: 'group',
+      chatId: 'oc_group',
+      sender: 'ou_member',
+      mentions: [BOT_MENTION],
+      text,
+    }));
+  }
+  await pipeline.drain();
+
+  assert.deepEqual(order, ['第一条', '第二条'], '同群必须保序，且前一条抛错不能卡住后一条');
+  assert.deepEqual(emitted.map((draft) => draft.summary), ['第二条']);
+});
+
+test('流水线：一个群的慢下载不拖住其他群的群 @，drain 等所有群结束', async () => {
+  let releaseSlow: () => void = () => {};
+  const slow = new Promise<void>((resolve) => {
+    releaseSlow = resolve;
+  });
+  let reportedAt: string[] = [];
+  let markB: () => void = () => {};
+  const bReported = new Promise<void>((resolve) => {
+    markB = resolve;
+  });
+  const content = JSON.stringify({
+    content: [[{ tag: 'text', text: '看这张图' }, { tag: 'img', image_key: 'img_slow' }]],
+  });
+
+  const { pipeline, emitted } = setup({
+    features: GROUP_FEATURES,
+    botOpenId: 'ou_bot',
+    isOwner: () => false,
+    downloadGate: (fileKey) => (fileKey === 'img_slow' ? slow : undefined),
+    mentionTarget: {
+      emit: async (draft) => {
+        reportedAt.push(draft.group?.chat ?? '');
+        if (draft.group?.chat === 'oc_b') markB();
+        emitted.push(draft);
+        return { accepted: true, id: 'sig_1', duplicate: false };
+      },
+    },
+  });
+
+  pipeline.handleMessage(messageEvent({
+    chatType: 'group',
+    chatId: 'oc_a',
+    sender: 'ou_member',
+    messageType: 'post',
+    content,
+    mentions: [BOT_MENTION],
+  }));
+  pipeline.handleMessage(messageEvent({
+    chatType: 'group',
+    chatId: 'oc_b',
+    sender: 'ou_member',
+    mentions: [BOT_MENTION],
+    text: 'B 群的问题',
+  }));
+
+  await bReported;
+  assert.deepEqual(reportedAt, ['oc_b'], 'B 群不能等 A 群的图片下载');
+
+  releaseSlow();
+  await pipeline.drain();
+  assert.deepEqual(reportedAt, ['oc_b', 'oc_a'], 'drain 要等两条链都结束');
+  assert.equal(emitted.length, 2);
+});
+
+test('流水线：群 @ 在下载途中来源被撤销时，不再调用旧来源的 emit', async () => {
+  let releaseSlow: () => void = () => {};
+  const slow = new Promise<void>((resolve) => {
+    releaseSlow = resolve;
+  });
+  const emitted: SignalDraft[] = [];
+  const content = JSON.stringify({
+    content: [[{ tag: 'text', text: '撤销中的问题' }, { tag: 'img', image_key: 'img_slow' }]],
+  });
+  const { pipeline } = setup({
+    features: GROUP_FEATURES,
+    botOpenId: 'ou_bot',
+    isOwner: () => false,
+    downloadGate: (fileKey) => (fileKey === 'img_slow' ? slow : undefined),
+    mentionTarget: {
+      emit: async (draft) => {
+        emitted.push(draft);
+        return { accepted: true, id: 'sig_1', duplicate: false };
+      },
+    },
+  });
+
+  pipeline.handleMessage(messageEvent({
+    chatType: 'group',
+    chatId: 'oc_group',
+    sender: 'ou_member',
+    messageType: 'post',
+    content,
+    mentions: [BOT_MENTION],
+  }));
+  // 图片还在下载：此时核心断开、来源被摘掉。
+  await Promise.resolve();
+  pipeline.setMentionTarget(undefined);
+  releaseSlow();
+  await pipeline.drain();
+
+  assert.deepEqual(emitted, [], '来源撤销后不能再把信号塞进旧句柄');
 });
