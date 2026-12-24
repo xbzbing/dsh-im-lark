@@ -26,6 +26,12 @@ export const PLACEHOLDER = /\{\{dsh-image:[1-9][0-9]?\}\}/g;
 /** 单个锚点的整串形状：核心放宽编号规则时，这里要跟着改。 */
 const ANCHOR = /^\{\{dsh-image:[1-9][0-9]?\}\}$/;
 
+/**
+ * 形状不规范、但仍像锚点的残余：编号越界、正文被截断、或中间多了空格。
+ * 一律换成说明文字——任何情况下都不能把 `{{dsh-image:...}}` 原样发给用户。
+ */
+export const STRAY_ANCHOR = /\{\{\s*dsh-image\s*:[^{}]*\}\}/g;
+
 /** `image_key` 缓存上限：一次交付最多 4 张，留几轮历史足够命中流式修订。 */
 export const IMAGE_KEY_CACHE_MAX = 32;
 
@@ -154,7 +160,7 @@ function replaceAnchors(body: string, render: (placeholder: string) => string): 
   if (!body.includes('{{dsh-image:')) return body;
   // 兜底：形状不规范的残余锚点（核心某天放宽了编号、或正文被截断）也要换掉，
   // 任何情况下都不能把裸锚点发给用户。
-  return body.replace(PLACEHOLDER, (match) => render(match)).replace(/\{\{dsh-image:[^{}]*\}\}/g, strayNote());
+  return body.replace(PLACEHOLDER, (match) => render(match)).replace(STRAY_ANCHOR, strayNote());
 }
 
 /**

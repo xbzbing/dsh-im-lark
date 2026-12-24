@@ -8,9 +8,10 @@
 import { cardFits, renderDeliveryCard } from './cards.ts';
 import type { Card } from './cards.ts';
 import { errorText, failure, renderFallbackText } from './bridge-text.ts';
-import { PLACEHOLDER, safeAlt } from './inline-delivery.ts';
+import { PLACEHOLDER, STRAY_ANCHOR, safeAlt } from './inline-delivery.ts';
 import type { LarkLogger } from './lark/connection.ts';
 import { extensionOf } from './media.ts';
+import { inlineMentionReason } from './mention-guard.ts';
 import type { OutboundChannel } from './outbound.ts';
 import type { Delivery, DeliveryImage, Receipt } from './protocol.ts';
 import type { KnownGroupsStore } from './state/known-groups.ts';
@@ -36,7 +37,9 @@ export function groupDeliveryBody(delivery: Delivery): string {
     const alt = safeAlt(image.alt ?? image.name) || '图片';
     body = body.split(placeholder).join(alt);
   }
-  return body.replace(PLACEHOLDER, '（图片）');
+  // 与单聊的 `replaceAnchors` 一致：规范锚点换成说明，形状不规范的残余锚点也要换掉，
+  // 任何情况下都不能把裸 `{{dsh-image:N}}` 发进群。
+  return body.replace(PLACEHOLDER, '（图片）').replace(STRAY_ANCHOR, '（图片）');
 }
 
 /** 群回复的图片全部按独立图片消息发送，不受内嵌锚点影响。 */
@@ -76,6 +79,9 @@ export async function deliverGroupReply(delivery: Delivery, deps: GroupReplyDeps
   }
 
   const body = groupDeliveryBody(delivery);
+  // 群里的 `<at>` 会真的点名，能绕过「@ 必须是群成员」的校验；工具路径同样拒绝。
+  const mentionProblem = inlineMentionReason(body) ?? inlineMentionReason(delivery.title);
+  if (mentionProblem !== undefined) return failure(deliveryId, 'other', `群回复正文${mentionProblem}`);
   const images = groupDeliveryImages(delivery).map((image) => ({
     bytes: Buffer.from(image.data, 'base64'),
     fileName: image.name ?? `图片.${extensionOf(image.mediaType)}`,

@@ -19,6 +19,7 @@ import type { LarkApi } from './lark/api.ts';
 import type { LarkLogger } from './lark/connection.ts';
 import type { LarkCardAction } from './lark/types.ts';
 import { extensionOf } from './media.ts';
+import { inlineMentionReason } from './mention-guard.ts';
 import { OutboundChannel } from './outbound.ts';
 import { PROTOCOL_V1 } from './protocol.ts';
 import { InboundRouteStore } from './state/inbound-routes.ts';
@@ -249,6 +250,12 @@ export function createLarkBridge(deps: BridgeDeps): LarkBridge {
     if (chatId === undefined) {
       return failure(deliveryId, 'other', '收件人没有可用的会话：先让主人给机器人发一条消息');
     }
+    // 主人群 @ 的回复经 inReplyTo 走普通交付（可以带交互卡，主人作答）；但只要目标是
+    // 已知群，正文里的 `<at>` 一样会真的点名，所以和 Delivery.group 用同一套判定。
+    if (route !== undefined && (await isKnownGroup(chatId))) {
+      const problem = inlineMentionReason(delivery.body) ?? inlineMentionReason(delivery.title);
+      if (problem !== undefined) return failure(deliveryId, 'other', `群回复正文${problem}`);
+    }
 
     const replyTarget = route?.platformMessageId;
     // 引用气泡已经定位到原消息，卡片里不用再列一遍 `refs`（见 presented）。
@@ -382,6 +389,16 @@ export function createLarkBridge(deps: BridgeDeps): LarkBridge {
     } catch (error) {
       logger.warn?.('读取入站回复路由失败', errorText(error));
       return undefined;
+    }
+  }
+
+  /** 已知群判定失败只当「不是群」：这里只是加防护，不能让正常的私聊交付失败。 */
+  async function isKnownGroup(chatId: string): Promise<boolean> {
+    try {
+      return await knownGroups.has(chatId);
+    } catch (error) {
+      logger.warn?.('校验已知群失败', errorText(error));
+      return false;
     }
   }
 

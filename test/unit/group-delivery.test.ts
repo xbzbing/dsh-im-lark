@@ -193,6 +193,84 @@ test('群交付：不把 refs 里的会话标题带进群，空内容不发送',
   assert.equal(calls.length, 1);
 });
 
+test('群交付：正文或标题里手写 <at> 一律拒绝，不发任何消息', async () => {
+  const { api, calls } = fakeApi();
+  const knownGroups = new KnownGroupsStore();
+  await knownGroups.remember('oc_group');
+  const bridge = createLarkBridge({ account: 'cli_test', api, knownGroups });
+
+  const bodies = ['看这个 <at id=all></at>', '点名 <at id=ou_other></at> 看下'];
+  for (const [index, body] of bodies.entries()) {
+    const receipt = await bridge.provider.deliver({
+      ...DELIVERY,
+      id: `dlv_at_${index}`,
+      body,
+      group: { chat: 'oc_group' },
+    });
+    assert.equal(receipt.status, 'failed');
+    assert.equal(receipt.errorCode, 'other');
+    assert.match(String(receipt.error), /<at>/u);
+  }
+
+  // 标题会并进分条文本，同样是注入面。
+  const titled = await bridge.provider.deliver({
+    ...DELIVERY,
+    id: 'dlv_at_title',
+    body: '正文',
+    title: '提醒 <at id=all></at>',
+    group: { chat: 'oc_group' },
+  });
+  assert.equal(titled.status, 'failed');
+  assert.equal(calls.length, 0, '拒绝时不能有任何平台调用');
+
+  // 代码块里的示例不算（讲解语法时要能说清楚），与群发工具保持一致。
+  const quoted = await bridge.provider.deliver({
+    ...DELIVERY,
+    id: 'dlv_at_code',
+    body: '在卡片里写 `<at id=ou_xxx></at>` 才会点名',
+    group: { chat: 'oc_group' },
+  });
+  assert.equal(quoted.status, 'sent');
+  assert.ok(calls.length > 0);
+});
+
+test('群交付：形状不规范的图片锚点也不会原样发进群', async () => {
+  const { api, calls } = fakeApi();
+  const knownGroups = new KnownGroupsStore();
+  await knownGroups.remember('oc_group');
+  const bridge = createLarkBridge({ account: 'cli_test', api, knownGroups });
+
+  const receipt = await bridge.provider.deliver({
+    ...DELIVERY,
+    id: 'dlv_stray_anchor',
+    body: '图：{{dsh-image:0}} 与 {{dsh-image : 2}} 与 {{dsh-image:1}}',
+    images: [{ mediaType: 'image/png', data: Buffer.from(PNG).toString('base64'), placeholder: '{{dsh-image:1}}' }],
+    group: { chat: 'oc_group' },
+  });
+  assert.equal(receipt.status, 'sent');
+  const payload = calls.map((call) => call.content).join('\n');
+  assert.doesNotMatch(payload, /\{\{dsh-image/u);
+});
+
+test('群交付：经 inReplyTo 进群的普通交付同样拒绝手写 <at>', async () => {
+  const { api, calls } = fakeApi();
+  const knownGroups = new KnownGroupsStore();
+  await knownGroups.remember('oc_group');
+  const routes = new InboundRouteStore();
+  await routes.remember('oc_group:om_src', 'oc_group', 'om_src', { persist: false });
+  const bridge = createLarkBridge({ account: 'cli_test', api, knownGroups, routes });
+
+  const receipt = await bridge.provider.deliver({
+    ...DELIVERY,
+    id: 'dlv_reply_at',
+    body: '回应 <at id=all></at>',
+    inReplyTo: 'oc_group:om_src',
+  });
+  assert.equal(receipt.status, 'failed');
+  assert.equal(receipt.errorCode, 'other');
+  assert.equal(calls.length, 0);
+});
+
 test('群交付：已知群与主人群 @ 的回复路由跨重启保留', async () => {
   await withTempDir(async (temp) => {
     const dir = temp.path;

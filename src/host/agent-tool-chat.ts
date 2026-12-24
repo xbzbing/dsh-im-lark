@@ -9,14 +9,13 @@ import type { AgentToolDefinition, AgentToolDeps } from './agent-tools.ts';
 import { objectSchema, optionalString, requireString, stackOf } from './agent-tool-helpers.ts';
 import type { LarkChatMember, LarkChatMemberList, LarkChatSummary, LarkMembershipProbe } from './lark/chat-members.ts';
 import { toLarkFailure } from './lark/errors.ts';
+import { assertNoInlineMentions } from './mention-guard.ts';
 
 /** 单次发送最多 @ 的人数：再多就是刷屏，也会撑大卡片。 */
 const MAX_MENTIONS = 10;
 /** 展示用：成员名单最多渲染这么多行，完整数据仍在返回值里。 */
 const MAX_RENDERED_MEMBERS = 30;
 const OPEN_ID = /^ou_[A-Za-z0-9_]+$/;
-/** 代码块 / 行内代码：讲解 `@` 语法时常用，里面的 `<at>` 只是示例。 */
-const CODE_SPANS = [/```[\s\S]*?```/g, /~~~[\s\S]*?~~~/g, /`[^`\n]*`/g] as const;
 
 export function chatMembersTool(deps: AgentToolDeps): AgentToolDefinition {
   return {
@@ -198,19 +197,6 @@ function parseMentions(args: unknown): string[] {
   }
   if (unique.length > MAX_MENTIONS) throw new Error(`一次最多 @ ${MAX_MENTIONS} 人`);
   return unique;
-}
-
-/**
- * `@` 只能走 mentions：正文里手写 `<at>` 会绕过「必须是群成员」的校验。
- *
- * 代码块与行内代码不算（讲解语法时常这样写示例），先把它们剔掉再查；
- * 标题走 `plain_text`，`<at>` 在标题里本来就不会渲染成 @，这里一并挡只是防呆。
- */
-function assertNoInlineMentions(value: string, where: string): void {
-  const prose = CODE_SPANS.reduce((text, span) => text.replace(span, ' '), value);
-  if (/<\s*at\b/i.test(prose)) {
-    throw new Error(`${where}里不要写 <at> 标签：@ 成员请用 mentions，手写标签会绕过成员校验；只是讲解语法的话请放进反引号或改写。`);
-  }
 }
 
 function renderChats(chats: readonly LarkChatSummary[]): string {
