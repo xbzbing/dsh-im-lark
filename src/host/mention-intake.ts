@@ -13,10 +13,15 @@ import { buildMentionDraft } from './mention-source.ts';
 import type { MentionTarget } from './mention-source.ts';
 import type { OwnerImage } from './protocol.ts';
 
+/** 同时最多处理几条群 @ 的媒体：按群排队挡不住「很多群一起 @」带来的并发下载。 */
+const DEFAULT_MAX_CONCURRENT = 3;
+
 export interface MentionIntakeOptions {
   logger?: LarkLogger;
   now: () => number;
   names?: MentionDirectory;
+  /** 全局并发上限（按群队列之外再加一道），默认 3。 */
+  maxConcurrent?: number;
   downloadImages(
     message: LarkInboundMessage,
     refs: InboundBody['images'],
@@ -32,12 +37,17 @@ export class MentionIntake {
   #target: MentionTarget | undefined;
   /** 按群串行：同群保序，一个群的慢图片下载不拖住其他群。 */
   readonly #chains = new Map<string, Promise<void>>();
+  /** 全局并发闸门：N 个群同时 @ 且都带图时，不能让 N×9 个下载一起跑。 */
+  readonly #maxConcurrent: number;
+  #active = 0;
+  readonly #waiting: Array<() => void> = [];
 
   constructor(options: MentionIntakeOptions) {
     this.#logger = options.logger ?? {};
     this.#now = options.now;
     this.#names = options.names;
     this.#downloadImages = options.downloadImages;
+    this.#maxConcurrent = Math.max(1, options.maxConcurrent ?? DEFAULT_MAX_CONCURRENT);
   }
 
   /** 接线层在核心注册来源后注入；撤销来源时传 undefined。 */
@@ -66,6 +76,31 @@ export class MentionIntake {
     });
   }
 
+  async #acquire(): Promise<void> {
+    if (this.#active < this.#maxConcurrent) {
+      this.#active += 1;
+      return;
+    }
+    await new Promise<void>((resolve) => this.#waiting.push(resolve));
+    this.#active += 1;
+  }
+
+  #release(): void {
+    this.#active -= 1;
+    const next = this.#waiting.shift();
+    if (next !== undefined) next();
+  }
+
+  /** 只圈住下载与名字查询：这两步才占内存与带宽，上报本身很快。 */
+  async #withSlot<T>(work: () => Promise<T>): Promise<T> {
+    await this.#acquire();
+    try {
+      return await work();
+    } finally {
+      this.#release();
+    }
+  }
+
   async drain(): Promise<void> {
     while (this.#chains.size > 0) await Promise.all([...this.#chains.values()]);
   }
@@ -77,12 +112,14 @@ export class MentionIntake {
       return;
     }
     const notes: string[] = [];
-    const [images, identity] = await Promise.all([
-      this.#downloadImages(message, body.images, notes),
-      this.#names === undefined
-        ? Promise.resolve({})
-        : this.#names.resolve(message.chatId, message.senderOpenId),
-    ]);
+    const [images, identity] = await this.#withSlot(() =>
+      Promise.all([
+        this.#downloadImages(message, body.images, notes),
+        this.#names === undefined
+          ? Promise.resolve({})
+          : this.#names.resolve(message.chatId, message.senderOpenId),
+      ]),
+    );
     const draft = buildMentionDraft({
       message,
       body,
