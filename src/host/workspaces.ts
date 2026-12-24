@@ -14,11 +14,45 @@ import { isAbsolute } from 'node:path';
 
 import { ensurePrivateDir } from './state/files.ts';
 
+/** 宿主 `workspaceRegistry` 的一行工作区（结构类型，不 import 宿主包）。 */
+export interface WorkspaceRow {
+  id?: unknown;
+  title?: unknown;
+  /** DSH 0.3 及更早直接带目录；0.4 起改用 `defaultEnvironmentId`。 */
+  path?: unknown;
+  defaultEnvironmentId?: unknown;
+}
+
 /** 宿主 `workspaceRegistry` 里本插件用到的部分（结构类型，不 import 宿主包）。 */
 export interface WorkspaceRegistry {
-  list(): readonly { id?: unknown; title?: unknown; path?: unknown }[];
+  list(): readonly WorkspaceRow[];
+  /** DSH 0.4 的默认环境存储；老宿主没有。 */
+  environments?: {
+    mainDirectory(id: string): string;
+  };
   /** 建或复用一个工作区（同一路径幂等）；老宿主没有这个方法时只读列表。 */
   create?(path: string, title?: string): Promise<{ id?: unknown }>;
+}
+
+/**
+ * 工作区主目录。
+ *
+ * DSH 0.4 把 `Workspace.path` 移进默认环境，改读 `environments.mainDirectory`；
+ * 读不到（老宿主、记录不一致或接口抛错）时回退旧字段，单个坏记录不能让整个
+ * 工作区列表不可用。
+ */
+function workspaceDirectory(registry: WorkspaceRegistry, workspace: WorkspaceRow): string {
+  const environmentId = typeof workspace.defaultEnvironmentId === 'string' ? workspace.defaultEnvironmentId : '';
+  const environments = registry.environments;
+  if (environmentId !== '' && typeof environments?.mainDirectory === 'function') {
+    try {
+      const directory = environments.mainDirectory(environmentId);
+      if (typeof directory === 'string' && directory !== '') return directory;
+    } catch {
+      // 环境缺失或宿主读取失败时继续回退，不能让一个工作区拖垮整张列表。
+    }
+  }
+  return typeof workspace.path === 'string' ? workspace.path : '';
 }
 
 /** 宿主 `workingDirectory` 服务里本插件用到的部分：读会话当前目录（宿主可能把会话移过目录）。 */
@@ -114,7 +148,7 @@ export class Workspaces {
         const id = typeof workspace?.id === 'string' ? workspace.id : '';
         if (id === '') return [];
         const title = typeof workspace.title === 'string' && workspace.title.trim() !== '' ? workspace.title.trim() : id;
-        const path = typeof workspace.path === 'string' ? workspace.path : '';
+        const path = workspaceDirectory(registry, workspace);
         return [{ id, title, path }];
       });
       return { items, available: true, defaultId: this.#defaultId };
