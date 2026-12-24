@@ -32,6 +32,7 @@ interface SetupOptions {
   chatMembers?: LarkChatMembersApi;
   knownGroups?: KnownGroupsStore;
   mentionTarget?: { bridgeId?: string; emit?: (draft: SignalDraft) => Promise<SignalEmitResult> } | null;
+  logger?: { warn?: (...args: unknown[]) => unknown; debug?: (...args: unknown[]) => unknown };
 }
 
 function setup(options: SetupOptions = {}) {
@@ -119,6 +120,7 @@ function setup(options: SetupOptions = {}) {
     ...(options.chatMembers === undefined ? {} : { chatMembers: options.chatMembers }),
     ...(options.knownGroups === undefined ? {} : { knownGroups: options.knownGroups }),
     ...(options.now === undefined ? {} : { now: options.now }),
+    ...(options.logger === undefined ? {} : { logger: options.logger }),
   });
   if (options.mentionTarget !== null) {
     pipeline.setMentionTarget({
@@ -981,4 +983,34 @@ test('流水线：群 @ 在下载途中来源被撤销时，不再调用旧来�
   await pipeline.drain();
 
   assert.deepEqual(emitted, [], '来源撤销后不能再把信号塞进旧句柄');
+});
+
+test('流水线：无法判定主人身份只警告一次，用户能看见 @ 为什么没反应', async () => {
+  const warns: unknown[][] = [];
+  const { pipeline, received, emitted } = setup({
+    features: ['group-mentions'],
+    botOpenId: 'ou_bot',
+    logger: {
+      warn: (...args: unknown[]) => {
+        warns.push(args);
+        return undefined;
+      },
+    },
+    // 故意不给 isOwner：核心声明了 group-mentions 却拿不出判定。
+  });
+  for (const text of ['第一条', '第二条']) {
+    pipeline.handleMessage(messageEvent({
+      chatType: 'group',
+      chatId: 'oc_group',
+      sender: 'ou_owner',
+      mentions: [BOT_MENTION],
+      text,
+    }));
+  }
+  await pipeline.drain();
+
+  assert.deepEqual(received, []);
+  assert.deepEqual(emitted, []);
+  assert.equal(warns.length, 1, '首条警告后不再刷屏');
+  assert.match(String(warns[0]![0]), /无法判定主人身份/u);
 });

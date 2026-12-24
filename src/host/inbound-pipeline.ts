@@ -102,6 +102,8 @@ export class InboundPipeline {
   readonly #mentions: MentionIntake;
   #chain: Promise<void> = Promise.resolve();
   #prunedAt = 0;
+  /** 「无法判定主人身份」是否已经警告过：避免核心缺能力时每条群 @ 刷一条 warn。 */
+  #undecidedReported = false;
 
   constructor(options: InboundPipelineOptions) {
     this.#api = options.api;
@@ -162,9 +164,16 @@ export class InboundPipeline {
       ownerVerdict = this.#ownerVerdict(message.senderOpenId);
       if (ownerVerdict === undefined) {
         // 核心说有这项能力但给不出判定时不能退回本地 owner 缓存猜：那会把非主人放进前台。
-        this.#logger.debug?.('群 @ 无法判定主人身份，忽略', message.messageId);
+        // 只警告一次：核心缺这项能力时每条 @ 都会走到这里，逐条警告会刷屏；
+        // 但完全不吭声的话，用户只会看到「@ 了机器人没反应」，无从排查。
+        if (this.#undecidedReported) this.#logger.debug?.('群 @ 无法判定主人身份，忽略', message.messageId);
+        else {
+          this.#undecidedReported = true;
+          this.#logger.warn?.('群 @ 无法判定主人身份，已忽略：核心声明了 group-mentions 但 isOwner 不可用', message.messageId);
+        }
         return;
       }
+      this.#undecidedReported = false;
     }
 
     const fromOwner = groupMentionMode ? ownerVerdict === true : this.#ownerVerdict(message.senderOpenId) === true;
