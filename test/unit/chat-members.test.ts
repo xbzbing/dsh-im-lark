@@ -293,6 +293,32 @@ test('群成员：没有要判的 open_id 时不发请求', async () => {
   assert.equal(probe.verdicts.size, 0);
 });
 
+test('群成员：按 open_id 找名字命中即停，找不到返回 undefined', async () => {
+  let turns = 0;
+  const api = createSdkLarkChatMembersApi({
+    client: client((payload) => {
+      turns += 1;
+      assert.match(payload.url, /members\/list$/u);
+      return payload.params?.page_token === undefined
+        ? envelope({
+            users: [{ member_id: 'ou_other', name: '别人' }],
+            bots: [{ member_id: 'ou_bot', name: '小鲸鱼', app_id: 'cli_bot' }],
+            has_more: true,
+            page_token: 'p2',
+            user_total: 100,
+            bot_total: 1,
+          })
+        : envelope({ users: [], bots: [], has_more: false });
+    }),
+  });
+  const found = await api.lookupMember?.({ chatId: 'oc_1', openId: 'ou_bot' });
+  assert.deepEqual(found, { openId: 'ou_bot', name: '小鲸鱼', kind: 'bot', appId: 'cli_bot' });
+  assert.equal(turns, 1, '目标已在第一页时不应继续翻页');
+
+  const missing = await api.lookupMember?.({ chatId: 'oc_1', openId: 'ou_missing' });
+  assert.equal(missing, undefined);
+});
+
 function textOfToken(value: unknown): string {
   return typeof value === 'string' && value !== '' ? value : '0';
 }

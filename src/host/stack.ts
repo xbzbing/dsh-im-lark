@@ -27,6 +27,8 @@ import type { OutboundFile, OutboundImage, OutboundReceipt } from './outbound.ts
 import type { BridgeHealth, OwnerMessageDraft } from './protocol.ts';
 import { addReaction, REACTION_DONE } from './reactions.ts';
 import { SeenStore } from './state/seen.ts';
+import { InboundRouteStore } from './state/inbound-routes.ts';
+import { KnownGroupsStore } from './state/known-groups.ts';
 import type { Card } from './cards.ts';
 import type { LarkCardAction } from './lark/types.ts';
 import type { LarkEventSink } from './runtime.ts';
@@ -41,6 +43,8 @@ export interface LarkStackOptions {
   app: LarkCredentials;
   config: NormalizedConfig;
   logger: LarkLogger;
+  /** 状态目录；群 @ 路由与已知群需要跨重启保留。不提供时只存内存（测试）。 */
+  dataDir?: string;
   /** 收到消息是否打表情；来自面板设置。 */
   typing?: boolean;
   botOpenId?: () => string | undefined;
@@ -178,6 +182,19 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
     });
   };
 
+  const routes = new InboundRouteStore({
+    ...(options.dataDir === undefined ? {} : { dataDir: options.dataDir }),
+    appId: app.appId,
+    logger,
+    ...(options.now === undefined ? {} : { now: options.now }),
+  });
+  const knownGroups = new KnownGroupsStore({
+    ...(options.dataDir === undefined ? {} : { dataDir: options.dataDir }),
+    appId: app.appId,
+    logger,
+    ...(options.now === undefined ? {} : { now: options.now }),
+  });
+
   const bridge = createLarkBridge({
     account: app.appId,
     api,
@@ -188,6 +205,8 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
     ...(options.chatFor === undefined ? {} : { chatFor: options.chatFor }),
     markDone,
     onSent,
+    routes,
+    knownGroups,
   });
 
   const standaloneOutbound = new OutboundChannel({
@@ -224,6 +243,8 @@ export function createLarkStack(options: LarkStackOptions): LarkStack {
     ...(options.mediaDir === undefined ? {} : { mediaDir: options.mediaDir }),
     ...(options.isOwner === undefined ? {} : { isOwner: options.isOwner }),
     ...(options.onOwner === undefined ? {} : { onOwner: options.onOwner }),
+    knownGroups,
+    chatMembers,
     ...(options.claim === undefined ? {} : { claim: options.claim }),
     markDone,
     ...(options.claimCard === undefined ? {} : { claimCard: options.claimCard }),

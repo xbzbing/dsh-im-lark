@@ -5,8 +5,10 @@ import { test } from 'node:test';
 import { createLarkBridge } from '../../src/host/bridge.ts';
 import { InboundPipeline } from '../../src/host/inbound-pipeline.ts';
 import type { LarkApi } from '../../src/host/lark/api.ts';
+import type { LarkChatMembersApi } from '../../src/host/lark/chat-members.ts';
 import type { LarkBridge } from '../../src/host/bridge.ts';
-import type { BridgeHandle, OwnerMessageDraft } from '../../src/host/protocol.ts';
+import type { BridgeHandle, OwnerMessageDraft, SignalDraft, SignalEmitResult } from '../../src/host/protocol.ts';
+import { KnownGroupsStore } from '../../src/host/state/known-groups.ts';
 import { withTempDir } from './helpers/temp.ts';
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
@@ -16,12 +18,18 @@ interface SetupOptions {
   mediaDir?: () => string | undefined;
   ownerOpenId?: string;
   typing?: boolean;
+  botOpenId?: string;
   imageBytes?: Uint8Array;
   downloadFails?: boolean;
   isOwner?: (sender: string) => boolean | undefined;
   claimCard?: (action: { value: Record<string, unknown>; option?: unknown }) => boolean;
   claim?: (draft: OwnerMessageDraft) => 'settled' | 'unsettled' | undefined;
   reactionFails?: boolean;
+  now?: () => number;
+  onDownload?: () => void;
+  chatMembers?: LarkChatMembersApi;
+  knownGroups?: KnownGroupsStore;
+  mentionTarget?: { bridgeId?: string; emit?: (draft: SignalDraft) => Promise<SignalEmitResult> } | null;
 }
 
 function setup(options: SetupOptions = {}) {
@@ -31,6 +39,7 @@ function setup(options: SetupOptions = {}) {
   const removed: string[] = [];
   const patches: unknown[] = [];
   const downloads: Array<{ type: 'image' | 'file'; key: string }> = [];
+  const emitted: SignalDraft[] = [];
 
   const api: LarkApi = {
     async createMessage() {
@@ -59,6 +68,7 @@ function setup(options: SetupOptions = {}) {
     },
     async downloadResource({ type, fileKey }) {
       downloads.push({ type, key: fileKey });
+      options.onDownload?.();
       if (options.downloadFails === true) throw new Error('下载失败');
       return { bytes: options.imageBytes ?? PNG, contentType: 'image/png' };
     },
@@ -101,16 +111,31 @@ function setup(options: SetupOptions = {}) {
     ...(options.isOwner === undefined ? {} : { isOwner: options.isOwner }),
     ...(options.claimCard === undefined ? {} : { claimCard: options.claimCard }),
     ...(options.claim === undefined ? {} : { claim: options.claim }),
+    ...(options.botOpenId === undefined ? {} : { botOpenId: () => options.botOpenId }),
+    ...(options.chatMembers === undefined ? {} : { chatMembers: options.chatMembers }),
+    ...(options.knownGroups === undefined ? {} : { knownGroups: options.knownGroups }),
+    ...(options.now === undefined ? {} : { now: options.now }),
   });
+  if (options.mentionTarget !== null) {
+    pipeline.setMentionTarget({
+      bridgeId: options.mentionTarget?.bridgeId ?? 'lark:cli_test',
+      emit: options.mentionTarget?.emit ?? (async (draft) => {
+        emitted.push(draft);
+        return { accepted: true, id: 'sig_1', duplicate: false };
+      }),
+    });
+  }
 
-  return { pipeline, bridge, api, received, answers, reactions, removed, patches, downloads };
+  return { pipeline, bridge, api, received, answers, reactions, removed, patches, downloads, emitted };
 }
 
 let sequence = 0;
 function messageEvent(fields: {
   text?: string;
   chatType?: 'p2p' | 'group';
+  chatId?: string;
   sender?: string;
+  senderType?: string;
   messageType?: string;
   content?: string;
   parentId?: string;
@@ -121,10 +146,10 @@ function messageEvent(fields: {
     schema: '2.0',
     header: { event_id: `ev_${sequence}`, event_type: 'im.message.receive_v1' },
     event: {
-      sender: { sender_id: { open_id: fields.sender ?? 'ou_owner' }, sender_type: 'user' },
+      sender: { sender_id: { open_id: fields.sender ?? 'ou_owner' }, sender_type: fields.senderType ?? 'user' },
       message: {
         message_id: `om_${sequence}`,
-        chat_id: 'oc_1',
+        chat_id: fields.chatId ?? 'oc_1',
         chat_type: fields.chatType ?? 'p2p',
         message_type: fields.messageType ?? 'text',
         content: fields.content ?? JSON.stringify({ text: fields.text ?? '你好' }),
@@ -601,4 +626,232 @@ test('流水线：表情接口不可用时静默降级，消息照常处理', as
 
   assert.deepEqual(reactions, []);
   assert.equal(received.length, 1, '表情失败不影响交付');
+});
+
+const BOT_MENTION = { key: '@_user_1', id: { open_id: 'ou_bot' }, name: '机器人', mentioned_type: 'bot' };
+const GROUP_FEATURES = ['group-mentions', 'owner-lookup'];
+
+test('流水线：群 @ 按核心 isOwner 分流，非主人生成 im.mention 信号且不打表情', async () => {
+  const knownGroups = new KnownGroupsStore();
+  const { pipeline, received, emitted, reactions } = setup({
+    features: GROUP_FEATURES,
+    botOpenId: 'ou_bot',
+    ownerOpenId: 'ou_owner',
+    isOwner: (sender) => sender === 'ou_owner',
+    knownGroups,
+  });
+  pipeline.handleMessage(messageEvent({
+    chatType: 'group',
+    chatId: 'oc_group',
+    sender: 'ou_member',
+    mentions: [BOT_MENTION],
+    parentId: 'om_parent',
+    text: '帮我看下这个 PR',
+  }));
+  await pipeline.drain();
+
+  assert.deepEqual(received, []);
+  assert.deepEqual(reactions, [], '群 @ 不对消息打 Get，也不会有 DONE');
+  assert.equal(emitted.length, 1);
+  const draft = emitted[0]!;
+  assert.equal(draft.kind, 'im.mention');
+  assert.equal(draft.sourceEventId, draft.group?.message);
+  assert.equal(draft.subject, `mention:lark:cli_test/oc_group/${draft.group?.message}`);
+  assert.equal(draft.summary, '帮我看下这个 PR');
+  assert.deepEqual(draft.actor, { id: 'ou_member' });
+  assert.equal(draft.group?.bridge, 'lark:cli_test');
+  assert.equal(draft.group?.chat, 'oc_group');
+  assert.equal(draft.group?.senderKind, 'user');
+  assert.equal(draft.group?.quoted, 'om_parent');
+  assert.equal(draft.group?.text, '帮我看下这个 PR');
+  assert.equal(draft.payload?.text, '帮我看下这个 PR');
+  assert.equal(await knownGroups.has('oc_group'), true);
+});
+
+test('流水线：主人群 @ 即使本地 owner 缓存为空仍进前台，非主人不会因缓存缺失被放行', async () => {
+  const features = GROUP_FEATURES;
+  const owner = setup({
+    features,
+    botOpenId: 'ou_bot',
+    isOwner: (sender) => sender === 'ou_owner',
+  });
+  owner.pipeline.handleMessage(messageEvent({
+    chatType: 'group',
+    chatId: 'oc_group',
+    sender: 'ou_owner',
+    mentions: [BOT_MENTION],
+    text: '主人的 @',
+  }));
+  await owner.pipeline.drain();
+  assert.equal(owner.received.length, 1);
+  assert.equal(owner.received[0]!.chatType, 'group');
+  assert.equal(owner.emitted.length, 0);
+  assert.deepEqual(owner.reactions, ['Get']);
+
+  const member = setup({
+    features,
+    botOpenId: 'ou_bot',
+    isOwner: (sender) => sender === 'ou_owner',
+  });
+  member.pipeline.handleMessage(messageEvent({
+    chatType: 'group',
+    chatId: 'oc_group',
+    sender: 'ou_member',
+    mentions: [BOT_MENTION],
+    text: '非主人的 @',
+  }));
+  await member.pipeline.drain();
+  assert.equal(member.received.length, 0);
+  assert.equal(member.emitted.length, 1);
+});
+
+test('流水线：群 @ 无法判定主人身份时整条忽略，不退回本地 owner 缓存', async () => {
+  const { pipeline, received, emitted, reactions } = setup({
+    features: GROUP_FEATURES,
+    botOpenId: 'ou_bot',
+    ownerOpenId: 'ou_owner',
+    isOwner: () => undefined,
+  });
+  pipeline.handleMessage(messageEvent({
+    chatType: 'group',
+    chatId: 'oc_group',
+    sender: 'ou_owner',
+    mentions: [BOT_MENTION],
+    text: '无法判定',
+  }));
+  await pipeline.drain();
+  assert.deepEqual(received, []);
+  assert.deepEqual(emitted, []);
+  assert.deepEqual(reactions, []);
+});
+
+test('流水线：旧核心没有 group-mentions 时不放行其他机器人的群 @', async () => {
+  const { pipeline, received, emitted } = setup({
+    botOpenId: 'ou_bot',
+    isOwner: () => false,
+  });
+  pipeline.handleMessage(messageEvent({
+    chatType: 'group',
+    chatId: 'oc_group',
+    sender: 'ou_other_bot',
+    senderType: 'bot',
+    mentions: [BOT_MENTION],
+    text: '别的机器人 @ 我',
+  }));
+  await pipeline.drain();
+  assert.deepEqual(received, []);
+  assert.deepEqual(emitted, []);
+});
+
+test('流水线：群 @ 图片下载进 group.images，不落盘、不打表情；下载失败仍上报', async () => {
+  const image = messageEvent({
+    chatType: 'group',
+    chatId: 'oc_group',
+    sender: 'ou_member',
+    messageType: 'image',
+    content: JSON.stringify({ image_key: 'img_1' }),
+    mentions: [BOT_MENTION],
+  });
+  const ok = setup({
+    features: GROUP_FEATURES,
+    botOpenId: 'ou_bot',
+    isOwner: () => false,
+    typing: true,
+  });
+  ok.pipeline.handleMessage(image);
+  await ok.pipeline.drain();
+  assert.equal(ok.emitted.length, 1);
+  assert.equal(ok.emitted[0]!.group?.images?.length, 1);
+  assert.equal(ok.emitted[0]!.group?.images?.[0]!.mediaType, 'image/png');
+  assert.equal(ok.emitted[0]!.group?.text, '[图片]');
+  assert.deepEqual(ok.reactions, []);
+  assert.deepEqual(ok.downloads, [{ type: 'image', key: 'img_1' }]);
+
+  const failed = setup({
+    features: GROUP_FEATURES,
+    botOpenId: 'ou_bot',
+    isOwner: () => false,
+    downloadFails: true,
+  });
+  failed.pipeline.handleMessage(image);
+  await failed.pipeline.drain();
+  assert.equal(failed.emitted.length, 1);
+  assert.equal(failed.emitted[0]!.group?.images, undefined);
+  assert.match(failed.emitted[0]!.group?.text ?? '', /图片未能下载/u);
+});
+
+test('流水线：纯文件群 @ 不下载文件字节，但仍生成带占位正文的 im.mention', async () => {
+  const { pipeline, emitted, downloads } = setup({
+    features: GROUP_FEATURES,
+    botOpenId: 'ou_bot',
+    isOwner: () => false,
+  });
+  pipeline.handleMessage(messageEvent({
+    chatType: 'group',
+    chatId: 'oc_group',
+    sender: 'ou_member',
+    messageType: 'file',
+    content: JSON.stringify({ file_key: 'file_1', file_name: '报价单.pdf' }),
+    mentions: [BOT_MENTION],
+  }));
+  await pipeline.drain();
+  assert.equal(emitted.length, 1);
+  assert.deepEqual(downloads, []);
+  assert.match(emitted[0]!.group?.text ?? '', /\[文件\] 报价单\.pdf（群文件暂不支持）/u);
+  assert.equal(emitted[0]!.group?.images, undefined);
+});
+
+test('流水线：群 @ 图片下载有总预算，超预算后带已得图片继续上报', async () => {
+  let time = 0;
+  const content = JSON.stringify({
+    content: [[
+      { tag: 'text', text: '看这三张图' },
+      { tag: 'img', image_key: 'img_1' },
+      { tag: 'img', image_key: 'img_2' },
+      { tag: 'img', image_key: 'img_3' },
+    ]],
+  });
+  const { pipeline, emitted, downloads } = setup({
+    features: GROUP_FEATURES,
+    botOpenId: 'ou_bot',
+    isOwner: () => false,
+    now: () => time,
+    onDownload: () => {
+      time += 20_000;
+    },
+  });
+  pipeline.handleMessage(messageEvent({
+    chatType: 'group',
+    chatId: 'oc_group',
+    sender: 'ou_member',
+    messageType: 'post',
+    content,
+    mentions: [BOT_MENTION],
+  }));
+  await pipeline.drain();
+
+  assert.equal(emitted.length, 1);
+  assert.equal(downloads.length, 2, '第三张图开始时已超 30 秒预算，不再继续下载');
+  assert.equal(emitted[0]!.group?.images?.length, 2);
+  assert.match(emitted[0]!.group?.text ?? '', /图片下载总时长超出预算/u);
+});
+
+test('流水线：群 @ 来源未注册时不发信号，也不影响主人消息', async () => {
+  const { pipeline, received, emitted, reactions } = setup({
+    features: GROUP_FEATURES,
+    botOpenId: 'ou_bot',
+    isOwner: () => false,
+    mentionTarget: null,
+  });
+  pipeline.handleMessage(messageEvent({
+    chatType: 'group',
+    chatId: 'oc_group',
+    sender: 'ou_member',
+    mentions: [BOT_MENTION],
+    text: '来源不可用',
+  }));
+  await pipeline.drain();
+  assert.deepEqual(received, []);
+  assert.deepEqual(emitted, []);
+  assert.deepEqual(reactions, []);
 });

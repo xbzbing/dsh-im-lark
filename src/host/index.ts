@@ -160,6 +160,7 @@ export async function apply(ctx: PluginContext, config: PluginConfig | unknown =
       app,
       config: normalized,
       logger,
+      dataDir: normalized.dataDir,
       typing: settings.current.typingIndicator,
       // 独立模式也要下载媒体：核心的 features 只在核心模式下有意义。
       features: () => (coreEnabled() ? service?.protocol.features ?? [] : ['owner-images', 'owner-files']),

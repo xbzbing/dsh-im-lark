@@ -82,6 +82,11 @@ export interface LarkChatMembersApi {
   listMembers(input: { chatId: string }): Promise<LarkChatMemberList>;
   /** 准入判定：只回答在 / 不在 / 无法确认，不把整份名单带出去。 */
   probeMembership(input: { chatId: string; openIds: readonly string[] }): Promise<LarkMembershipProbe>;
+  /**
+   * 按 open_id 找群成员（命中即停），只用于群 @ 解析发送者名字。
+   * 可选：测试或老装配没有这个端口时调用方退回 `listMembers`。
+   */
+  lookupMember?(input: { chatId: string; openId: string }): Promise<LarkChatMember | undefined>;
 }
 
 const PAGE_SIZE = 100;
@@ -251,6 +256,18 @@ async function probeMembershipPaged(
   return { verdicts, scanned: scan.users.length + scan.bots.length, complete: scan.complete };
 }
 
+async function lookupMemberPaged(
+  client: SdkChatMembersClientLike,
+  input: { chatId: string; openId: string },
+): Promise<LarkChatMember | undefined> {
+  if (input.openId === '') return undefined;
+  const scan = await scanMembers(client, input.chatId, {
+    limit: MAX_PROBED_MEMBERS,
+    stopAt: new Set([input.openId]),
+  });
+  return [...scan.users, ...scan.bots].find((member) => member.openId === input.openId);
+}
+
 export function createSdkLarkChatMembersApi(options: {
   client: SdkChatMembersClientLike;
 }): LarkChatMembersApi {
@@ -298,6 +315,7 @@ export function createSdkLarkChatMembersApi(options: {
 
     listMembers: (input) => listMembersPaged(client, input.chatId),
     probeMembership: (input) => probeMembershipPaged(client, input),
+    lookupMember: (input) => lookupMemberPaged(client, input),
   };
 }
 
