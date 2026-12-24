@@ -7,7 +7,7 @@
 
 import { cardFits, renderDeliveryCard } from './cards.ts';
 import type { Card } from './cards.ts';
-import { errorText, failure, renderFallbackText } from './bridge-text.ts';
+import { errorText, failedReceipt, failure, renderFallbackText } from './bridge-text.ts';
 import { PLACEHOLDER, STRAY_ANCHOR, safeAlt } from './inline-delivery.ts';
 import type { LarkLogger } from './lark/connection.ts';
 import { extensionOf } from './media.ts';
@@ -118,17 +118,8 @@ export async function deliverGroupReply(delivery: Delivery, deps: GroupReplyDeps
     return failure(deliveryId, 'other', errorText(error));
   }
 
-  if (receipt.errorCode !== undefined) {
-    return {
-      deliveryId,
-      status: 'failed',
-      ...(receipt.messageIds[0] === undefined ? {} : { bridgeMessageId: receipt.messageIds[0] }),
-      ...(receipt.messageIds.length === 0 ? {} : { bridgeMessageIds: receipt.messageIds }),
-      messagesSent: receipt.messagesSent,
-      errorCode: receipt.errorCode,
-      ...(receipt.error === undefined ? {} : { error: receipt.error }),
-    };
-  }
+  const errorCode = receipt.errorCode;
+  if (errorCode !== undefined) return failedReceipt(deliveryId, { ...receipt, errorCode });
   if (receipt.messageIds.length === 0) return failure(deliveryId, 'other', '群交付没有实际发送任何消息');
   const messageId = receipt.messageIds[0];
   return {

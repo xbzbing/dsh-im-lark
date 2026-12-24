@@ -31,6 +31,26 @@ export function failure(deliveryId: string, errorCode: NonNullable<Receipt['erro
   return { deliveryId, status: 'failed', messagesSent: 0, errorCode, error: truncateError(error) };
 }
 
+/** 出站通道已经发了一部分、最终仍失败时的回执：带已发出的消息 id 与真实错误码。 */
+export interface PartialFailure {
+  messageIds: readonly string[];
+  messagesSent?: number;
+  errorCode: NonNullable<Receipt['errorCode']>;
+  error?: string;
+}
+
+export function failedReceipt(deliveryId: string, receipt: PartialFailure): Receipt {
+  return {
+    deliveryId,
+    status: 'failed',
+    ...(receipt.messageIds[0] === undefined ? {} : { bridgeMessageId: receipt.messageIds[0] }),
+    ...(receipt.messageIds.length === 0 ? {} : { bridgeMessageIds: receipt.messageIds }),
+    messagesSent: receipt.messagesSent,
+    errorCode: receipt.errorCode,
+    ...(receipt.error === undefined ? {} : { error: receipt.error }),
+  };
+}
+
 export function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }

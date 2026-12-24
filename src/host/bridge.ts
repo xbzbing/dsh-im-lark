@@ -11,7 +11,7 @@
 import { DEFAULT_MAX_TEXT_CHARS } from '../shared/limits.ts';
 import { InteractionStore, MAX_ANSWER_QUESTIONS, answerFromAction, isAnswerable, renderAnsweredCard, renderDeliveryCard, renderRejectedCard, renderRetryCard, renderSupersededCard, cardFits } from './cards.ts';
 import type { Card } from './cards.ts';
-import { errorText, failure, renderFallbackText } from './bridge-text.ts';
+import { errorText, failedReceipt, failure, renderFallbackText } from './bridge-text.ts';
 import { deliverGroupReply } from './group-delivery.ts';
 import { prepareDeliveryImages } from './inline-delivery.ts';
 import type { PreparedDelivery } from './inline-delivery.ts';
@@ -293,17 +293,8 @@ export function createLarkBridge(deps: BridgeDeps): LarkBridge {
       return failure(deliveryId, 'other', errorText(error));
     }
 
-    if (receipt.errorCode !== undefined) {
-      return {
-        deliveryId,
-        status: 'failed',
-        ...(receipt.messageIds[0] === undefined ? {} : { bridgeMessageId: receipt.messageIds[0] }),
-        ...(receipt.messageIds.length === 0 ? {} : { bridgeMessageIds: receipt.messageIds }),
-        messagesSent: receipt.messagesSent,
-        errorCode: receipt.errorCode,
-        ...(receipt.error === undefined ? {} : { error: receipt.error }),
-      };
-    }
+    const errorCode = receipt.errorCode;
+    if (errorCode !== undefined) return failedReceipt(deliveryId, { ...receipt, errorCode });
     // 回答送达成功才补 DONE；发送失败只留「收到」，不给假信号。
     markDone();
 
