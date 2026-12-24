@@ -27,13 +27,17 @@
 - `slash-panel.ts` / `panel-runner.ts`：`/` 面板的清单与同步编排（模式化清单、删重建、限速、单飞）
 - `bot-identity.ts` / `routing.ts`：机器人 open_id 的按应用登记、核心/独立两种模式的路由接线
 - `inbound.ts` / `inbound-pipeline.ts` / `inbound-media.ts`：事件解析、入站编排（去重 / 媒体 / 认领）、附件落盘
+- `mention-source.ts` / `mention-intake.ts` / `mention-directory.ts`：群 @ 信号（字段构造、按群串行的队列与图片预算、发送者与群名解析）
+- `mention-guard.ts`：正文里手写 `<at>` 的统一判定（群发工具与群回复共用）
 - `outbound.ts`：消息出去，纯转换 + 限速
 - `cards.ts`：卡片 JSON 构造与 PATCH 节流（题干/选项的文字形态在 `question-text.ts`）
 - `bridge.ts`：`my-superagent/v1` 的 provider / handle 实现（降级文本与回执错误辅助在 `bridge-text.ts`）
+- `group-delivery.ts`：`Delivery.group` 的群回复约束与发送（已知群校验、一次性结果、先图后文、首条引用）
 - `media.ts`：媒体类型 → 文件后缀与图片格式嗅探，入站、出站与文档图片共用
 - `agent-tools.ts` / `agent-tool-chat.ts` / `agent-tool-recall.ts` / `agent-tool-doc-image.ts` / `agent-tool-helpers.ts` / `agent-tool-sync.ts` / `permissions.ts`：模型工具定义（群与群成员工具在 chat，撤回工具在 recall，文档图片下载在 doc-image，参数/schema 小工具在 helpers，避免循环 import）、按应用 scope 注册与重注册
 - `docs.ts` / `doc-images.ts` / `state/docs.ts`：文档 URL 解析与块操作、内嵌图片下载编排、可删除文档的登记表
 - `state/sent.ts`：已发消息登记表（撤回边界；出站链路每发一条登记一条，撤回前先查表）
+- `state/known-groups.ts` / `state/inbound-routes.ts`：群 @ 的已知群与入站回复路由（按应用分文件、有界、带 TTL；文件名用 App ID 短哈希，完整 ID 不进路径）
 - `local-file.ts`：本机文件读取，先按大小/类型拦一道
 - `inline-images.ts` / `markdown.ts`：正文里的本地图片上传并原位换成 `image_key`；围栏与行内单元判定（`outbound.ts` 的分条共用）
 - `inline-delivery.ts`：核心交付的图片锚点（`DeliveryImage.placeholder`）换成 `image_key`；按内容哈希缓存、替代文字清洗、失败与装不下时的说明文字降级
