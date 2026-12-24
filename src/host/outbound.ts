@@ -52,6 +52,11 @@ export interface OutboundInput {
   files?: readonly OutboundFile[];
   /** 到期时间（毫秒）；过期不发，直接回 `window-closed`。 */
   expiresAt?: number;
+  /**
+   * 先把图片/文件发出去，再发文字或卡片。群回复要求「先图后文」；
+   * 只有第一条消息会引用原消息，所以 `replyTo` 会落在第一张图上。
+   */
+  mediaFirst?: boolean;
   /** 卡片标题；不传则是纯内容卡。 */
   title?: string;
   template?: CardTemplate;
@@ -207,25 +212,26 @@ export class OutboundChannel {
         ...(input.template === undefined ? {} : { template: input.template }),
       });
 
-    const parts: Part[] = [];
+    const textParts: Part[] = [];
     if (input.card !== undefined) {
-      parts.push({ kind: 'card', label: '卡片', payload: cardContent(input.card) });
+      textParts.push({ kind: 'card', label: '卡片', payload: cardContent(input.card) });
     }
     for (const segment of input.card === undefined ? splitMarkdown(input.text, this.#maxText) : []) {
       // 字符没超但字节超了（表情、多字节字符多）：继续对半切，直到装得下。
       for (const piece of shrinkToCardLimit(segment, render)) {
         // label 兼作撤回列表的区分度：有标题用标题，纯内容卡退回「回答」，不存正文。
-        parts.push({ kind: 'card', label: input.title ?? '回答', payload: cardContent(render(piece)) });
+        textParts.push({ kind: 'card', label: input.title ?? '回答', payload: cardContent(render(piece)) });
       }
     }
 
+    const mediaParts: Part[] = [];
     for (const image of input.images ?? []) {
-      parts.push({ kind: 'image', label: image.fileName, payload: image.bytes });
+      mediaParts.push({ kind: 'image', label: image.fileName, payload: image.bytes });
     }
     for (const file of input.files ?? []) {
-      parts.push({ kind: 'file', label: file.fileName, payload: file.bytes, fileType: file.fileType });
+      mediaParts.push({ kind: 'file', label: file.fileName, payload: file.bytes, fileType: file.fileType });
     }
-    return parts;
+    return input.mediaFirst === true ? [...mediaParts, ...textParts] : [...textParts, ...mediaParts];
   }
 
   async #sendWithRetry(
