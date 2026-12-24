@@ -7,7 +7,7 @@
 
 import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 
 export interface StateLogger {
@@ -17,6 +17,19 @@ export interface StateLogger {
 
 const DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
+
+/**
+ * 按应用隔离的状态文件名。
+ *
+ * 完整 App ID **不进文件名**：路径会出现在「状态文件不是合法 JSON」的 warn 与读写失败
+ * 的错误信息里，而 AGENTS.md 只允许日志出现 App ID 尾号六位。用短哈希既保持一个应用
+ * 一份文件（不受切换应用覆盖），又不把应用标识带进日志。
+ */
+export function appScopedFileName(base: string, appId: string | undefined): string {
+  if (appId === undefined || appId === '') return `${base}.json`;
+  const digest = createHash('sha256').update(appId).digest('hex').slice(0, 12);
+  return `${base}-${digest}.json`;
+}
 
 /** 建目录（含父级）并收紧权限；已存在时也重设一次。 */
 export async function ensurePrivateDir(dir: string): Promise<void> {

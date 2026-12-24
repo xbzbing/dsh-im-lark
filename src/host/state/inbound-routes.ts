@@ -8,7 +8,7 @@
 
 import { join } from 'node:path';
 
-import { readJsonIfPresent, writePrivateFile } from './files.ts';
+import { appScopedFileName, readJsonIfPresent, writePrivateFile } from './files.ts';
 import type { StateLogger } from './files.ts';
 
 const DEFAULT_MAX = 2_000;
@@ -22,6 +22,11 @@ export interface InboundRoute {
 interface RouteRow extends InboundRoute {
   key: string;
   at: number;
+  /**
+   * 是否写入磁盘。只有群消息需要跨重启保留；单聊沿用旧的内存语义，
+   * 否则一次群路由落盘会把更早的单聊路由一起写进去。
+   */
+  disk: boolean;
 }
 
 interface FileShape {
@@ -59,6 +64,8 @@ function normalize(raw: unknown, appId: string | undefined): RouteRow[] {
       chatId,
       platformMessageId,
       at: typeof row.at === 'number' && Number.isFinite(row.at) ? row.at : 0,
+      // 磁盘里的行都是持久化的（旧文件没有该字段，按持久化处理）。
+      disk: row.disk !== false,
     });
   }
   return out;
@@ -76,8 +83,9 @@ export class InboundRouteStore {
   #queue: Promise<void> = Promise.resolve();
 
   constructor(options: InboundRouteStoreOptions = {}) {
-    const suffix = options.appId === undefined || options.appId === '' ? '' : `-${encodeURIComponent(options.appId)}`;
-    this.#path = options.dataDir === undefined ? undefined : join(options.dataDir, `inbound-routes${suffix}.json`);
+    this.#path = options.dataDir === undefined
+      ? undefined
+      : join(options.dataDir, appScopedFileName('inbound-routes', options.appId));
     this.#appId = options.appId;
     this.#logger = options.logger ?? {};
     this.#now = options.now ?? Date.now;
@@ -115,7 +123,8 @@ export class InboundRouteStore {
 
   /**
    * 入站交给核心前记下路由；落盘失败向上抛，但不应阻止把消息交给核心。
-   * 单聊的路由沿用旧的内存语义（`persist: false`），只有群消息需要跨重启保留。
+   * 单聊的路由沿用旧的内存语义（`persist: false`），只有群消息需要跨重启保留；
+   * 写盘时只写标记为持久化的行，单聊路由不会因为别处的群路由落盘而被顺带写进去。
    */
   async remember(
     key: string,
@@ -127,13 +136,14 @@ export class InboundRouteStore {
     await this.#enqueue(async () => {
       const current = await this.#loadRows();
       const now = this.#now();
+      const disk = options.persist !== false;
       const next = [
-        { key, chatId, platformMessageId, at: now },
+        { key, chatId, platformMessageId, at: now, disk },
         ...current.filter((item) => item.key !== key && now - item.at < this.#ttlMs),
       ].slice(0, this.#max);
       this.#rows = next;
-      if (this.#path !== undefined && options.persist !== false) {
-        const data: FileShape = { appId: this.#appId ?? '', routes: next };
+      if (this.#path !== undefined && disk) {
+        const data: FileShape = { appId: this.#appId ?? '', routes: next.filter((item) => item.disk) };
         await writePrivateFile(this.#path, `${JSON.stringify(data, null, 2)}\n`);
       }
     });

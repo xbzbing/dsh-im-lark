@@ -7,7 +7,7 @@
 
 import { join } from 'node:path';
 
-import { readJsonIfPresent, writePrivateFile } from './files.ts';
+import { appScopedFileName, readJsonIfPresent, writePrivateFile } from './files.ts';
 import type { StateLogger } from './files.ts';
 
 const DEFAULT_MAX = 500;
@@ -68,8 +68,9 @@ export class KnownGroupsStore {
   #queue: Promise<void> = Promise.resolve();
 
   constructor(options: KnownGroupsStoreOptions = {}) {
-    const suffix = options.appId === undefined || options.appId === '' ? '' : `-${encodeURIComponent(options.appId)}`;
-    this.#path = options.dataDir === undefined ? undefined : join(options.dataDir, `known-groups${suffix}.json`);
+    this.#path = options.dataDir === undefined
+      ? undefined
+      : join(options.dataDir, appScopedFileName('known-groups', options.appId));
     this.#appId = options.appId;
     this.#logger = options.logger ?? {};
     this.#now = options.now ?? Date.now;
