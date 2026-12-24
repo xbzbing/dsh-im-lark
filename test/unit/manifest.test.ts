@@ -47,6 +47,12 @@ test('清单：peer 依赖只允许 @deepseek-ai/* 且可选', async () => {
   }
 });
 
+test('清单：DSH 兼容范围从 0.3.0-rc.1 起且不设上限', async () => {
+  const pkg = await manifest();
+  assert.equal(pkg.engines?.dsh, '>=0.3.0-rc.1');
+  assert.equal(pkg.peerDependencies?.['@deepseek-ai/dsh'], pkg.engines.dsh);
+});
+
 test('补丁文件：只插入本插件，不删也不替换别人的条目', async () => {
   const patch = await readFile(new URL('cordis.patch.yml', root), 'utf8');
   assert.match(patch, /id: dsh-im-lark/);
