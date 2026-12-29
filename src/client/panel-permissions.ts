@@ -93,7 +93,7 @@ export function PermissionsCard(props: PermissionsCardProps) {
           onClick: onToggle,
         },
         expanded ? t('common.collapse') : t('common.expand'),
-        IconChevronDown === null ? null : h(IconChevronDown, { size: 14 }),
+        h(IconChevronDown, { size: 14 }),
       ),
     ),
     expanded

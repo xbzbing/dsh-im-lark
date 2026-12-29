@@ -2,8 +2,8 @@
  * 面板的插件注册入口。
  *
  * 打包形态：`scripts/build.mjs` 用 esbuild 把本目录打成单个 `lib/client.js`，外层
- * 是 `window.__ModuleLoader__.load({ id, factory })`；`react` 与 `@deepseek-ai/*`
- * 保持 external，由宿主的模块表提供。
+ * 是 `window.__ModuleLoader__.load({ id, factory })`；只有 `react` 保持 external，
+ * 由宿主的模块表提供。面板不加载任何 `@deepseek-ai/dsh-client-*` 包。
  *
  * 注册两个槽位，指向同一个面板：
  * - `settings.section`：设置侧栏里的独立入口（和「微信」「如流」并列），用户找得到；

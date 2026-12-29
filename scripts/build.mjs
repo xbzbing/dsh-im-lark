@@ -10,8 +10,8 @@
  *   抛的，改一行也不用重新打包整棵树。
  * - **client 半**（`src/client`）：浏览器只接受一个「无 import 的脚本」，由
  *   `window.__ModuleLoader__.load({id, factory})` 包裹、平台模块从工厂的 `require`
- *   取。所以这一半用 esbuild 打成单文件 `lib/client.js`，平台 seed 表里的包保持
- *   external（`react`、`@deepseek-ai/*`）。
+ *   取。所以这一半用 esbuild 打成单文件 `lib/client.js`，平台 seed 表里的 `react`
+ *   与 `react-dom` 保持 external；Harness 的客户端 UI 包不进入模块表，也不能被 require。
  *
  * 产物布局：
  *
@@ -34,7 +34,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PACKAGE_NAME = 'dsh-im-lark';
 
 /** 平台 seed 模块：由 web 页面注入，必须保持 external，否则会打进第二份 React。 */
-const PLATFORM_MODULES = ['react', 'react-dom', 'react-dom/client', '@deepseek-ai/*'];
+const PLATFORM_MODULES = ['react', 'react-dom'];
 
 /** client 半的入口；尚不存在时跳过（client 半按里程碑逐个落地）。 */
 const CLIENT_ENTRY = join(root, 'src/client/index.ts');

@@ -18,8 +18,9 @@ import { PermissionsCard } from './panel-permissions.ts';
 import type { PermissionsSnapshot } from './panel-permissions.ts';
 import { RegisterDialog, RegisterEntry } from './register.ts';
 import type { RegistrationSnapshot } from './register.ts';
+import { MenuSelect } from './select.ts';
 import { ensureStyles } from './styles.ts';
-import { Button, IconCheck, IconChevronDown, IconRefresh, Input, MenuSurface, Pill, Switch } from './ui.ts';
+import { Button, IconChevronDown, IconRefresh, Input, Pill, Switch } from './ui.ts';
 
 interface Snapshot {
   contract: number;
@@ -463,7 +464,7 @@ export function LarkSettingsPanel(props: any) {
             onClick: () => setCredentialsExpanded(!credentialsOpen),
           },
           credentialsOpen ? t('common.collapse') : t('common.expand'),
-          IconChevronDown === null ? null : h(IconChevronDown, { size: 14 }),
+          h(IconChevronDown, { size: 14 }),
         ),
       ),
       h(RegisterDialog, {
@@ -506,7 +507,7 @@ export function LarkSettingsPanel(props: any) {
                 fieldRow(
                   t('credentials.appId'),
                   h(Input, {
-                    className: 'lark-input',
+                    'aria-label': t('credentials.appId'),
                     value: appId,
                     placeholder: 'cli_…',
                     spellCheck: false,
@@ -517,7 +518,7 @@ export function LarkSettingsPanel(props: any) {
                 fieldRow(
                   t('credentials.appSecret'),
                   h(Input, {
-                    className: 'lark-input',
+                    'aria-label': t('credentials.appSecret'),
                     type: 'password',
                     value: appSecret,
                     placeholder: snapshot?.status.appIdTail === null ? '' : t('credentials.appSecretPlaceholder'),
@@ -527,7 +528,7 @@ export function LarkSettingsPanel(props: any) {
                 ),
                 fieldRow(
                   t('credentials.domain'),
-                  h(PlatformSelect, { value: domain, onChange: (next: string) => setDomain(next), t }),
+                  h(PlatformSelect, { value: domain, onChange: (next: string) => setDomain(next), label: t('credentials.domain'), t }),
                 ),
                 h(
                   'div',
@@ -589,7 +590,7 @@ export function LarkSettingsPanel(props: any) {
             onClick: () => setDirectExpanded(!directOpen),
           },
           directOpen ? t('common.collapse') : t('common.expand'),
-          IconChevronDown === null ? null : h(IconChevronDown, { size: 14 }),
+          h(IconChevronDown, { size: 14 }),
         ),
       ),
       directOpen
@@ -616,6 +617,7 @@ export function LarkSettingsPanel(props: any) {
                 h(MenuSelect, {
                   value: settings?.directWorkspaceId ?? '',
                   options: workspaceOptions(workspaces, settings?.directWorkspaceId ?? '', t),
+                  label: t('direct.workspace'),
                   disabled: coreActive || workspaces?.available !== true || busy !== '',
                   onChange: (next: string) => {
                     saveDirect({ directWorkspaceId: next });
@@ -663,7 +665,8 @@ export function LarkSettingsPanel(props: any) {
                   'div',
                   { className: 'lark-inline-save' },
                   h(Input, {
-                    className: 'lark-input lark-input-narrow',
+                    className: 'lark-input-narrow',
+                    'aria-label': t('longTask.threshold'),
                     value: longMinutes ?? '',
                     inputMode: 'numeric',
                     disabled: coreActive || settings?.longTaskReminders !== true,
@@ -716,7 +719,8 @@ export function LarkSettingsPanel(props: any) {
                   'div',
                   { className: 'lark-inline-save' },
                   h(Input, {
-                    className: 'lark-input lark-input-narrow',
+                    className: 'lark-input-narrow',
+                    'aria-label': t('reminder.delay'),
                     value: delay ?? '',
                     inputMode: 'numeric',
                     disabled: coreActive || settings?.questionReminders !== true,
@@ -791,138 +795,13 @@ function fieldRow(label: string, control: unknown) {
 
 const DOMAIN_OPTIONS = ['feishu', 'lark'] as const;
 
-interface SelectOption {
-  value: string;
-  label: string;
-}
-
-/** 浮层选择：宿主 MenuSurface + 固定定位；取不到原语时退回原生 select。 */
-function MenuSelect(props: {
-  value: string;
-  options: readonly SelectOption[];
-  onChange(next: string): void;
-  disabled?: boolean;
-  placeholder?: string;
-}) {
-  const { value, options, onChange, disabled = false, placeholder = '' } = props;
-  const [open, setOpen] = useState(false);
-  const [active, setActive] = useState(0);
-  const [box, setBox] = useState<{ left: number; top: number; width: number } | null>(null);
-  const triggerRef = useRef<any>(null);
-  const menuRef = useRef<any>(null);
-
-  const labelOf = (next: string) => options.find((option) => option.value === next)?.label ?? placeholder;
-
-  const show = () => {
-    if (disabled) return;
-    const rect = triggerRef.current?.getBoundingClientRect();
-    if (rect === undefined) return;
-    setBox({ left: rect.left, top: rect.bottom + 4, width: rect.width });
-    setActive(Math.max(0, options.findIndex((option) => option.value === value)));
-    setOpen(true);
-  };
-
-  const pick = (next: string) => {
-    setOpen(false);
-    onChange(next);
-    triggerRef.current?.focus?.();
-  };
-
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: any) => {
-      if (triggerRef.current?.contains(event.target) === true) return;
-      if (menuRef.current?.contains(event.target) === true) return;
-      setOpen(false);
-    };
-    const onKeyDown = (event: any) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        setOpen(false);
-        triggerRef.current?.focus?.();
-      } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-        event.preventDefault();
-        const step = event.key === 'ArrowDown' ? 1 : -1;
-        setActive((index) => (index + step + options.length) % Math.max(1, options.length));
-      } else if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault();
-        const option = options[active];
-        if (option !== undefined) pick(option.value);
-      } else if (event.key === 'Tab') {
-        setOpen(false);
-      }
-    };
-    document.addEventListener('pointerdown', onPointerDown, true);
-    document.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown, true);
-      document.removeEventListener('keydown', onKeyDown, true);
-    };
-  }, [open, active, value, onChange, options, disabled]);
-
-  if (MenuSurface === null) {
-    return h(
-      'select',
-      { className: 'lark-input', value, disabled, onChange: (event: any) => onChange(event.target.value) },
-      options.map((option) => h('option', { key: option.value, value: option.value }, option.label)),
-    );
-  }
-
-  return h(
-    'div',
-    { className: 'lark-select' },
-    h(
-      'button',
-      {
-        ref: triggerRef,
-        type: 'button',
-        className: 'lark-input lark-select-trigger',
-        disabled,
-        'aria-haspopup': 'listbox',
-        'aria-expanded': open,
-        onClick: () => (open ? setOpen(false) : show()),
-      },
-      h('span', { className: 'lark-select-value' }, labelOf(value)),
-      IconChevronDown === null ? null : h(IconChevronDown, { size: 14 }),
-    ),
-    open && box !== null
-      ? h(
-          MenuSurface,
-          {
-            ref: menuRef,
-            className: 'lark-select-menu',
-            role: 'listbox',
-            tabIndex: -1,
-            style: { position: 'fixed', left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px` },
-          },
-          options.map((option, index) =>
-            h(
-              'div',
-              {
-                key: option.value,
-                className: 'lark-select-option',
-                role: 'option',
-                'aria-selected': option.value === value,
-                'data-active': index === active,
-                onPointerEnter: () => setActive(index),
-                onClick: () => pick(option.value),
-              },
-              h('span', null, option.label),
-              option.value === value && IconCheck !== null ? h(IconCheck, { size: 14 }) : null,
-            ),
-          ),
-        )
-      : null,
-  );
-}
-
 /** 平台选择：飞书（中国）/ Lark（国际）。 */
-function PlatformSelect(props: { value: string; onChange(next: string): void; t: Translate }) {
+function PlatformSelect(props: { value: string; onChange(next: string): void; label?: string; t: Translate }) {
   const options = DOMAIN_OPTIONS.map((domain) => ({
     value: domain,
     label: props.t(domain === 'lark' ? 'credentials.domainLark' : 'credentials.domainFeishu'),
   }));
-  return h(MenuSelect, { value: props.value, options, onChange: props.onChange });
+  return h(MenuSelect, { value: props.value, options, onChange: props.onChange, label: props.label });
 }
 
 function toggleRow(control: unknown, title: string, hint: string) {

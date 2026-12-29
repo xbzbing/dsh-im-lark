@@ -90,7 +90,10 @@
   "devDependencies": {
     "@types/node": "24.19.2",
     "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
     "esbuild": "0.28.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "typescript": "5.9.3"
   },
   "bin": {
