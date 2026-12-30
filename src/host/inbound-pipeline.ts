@@ -203,17 +203,18 @@ export class InboundPipeline {
           this.#logger.warn?.('记录已知群失败', error instanceof Error ? error.message : String(error));
         });
       }
-      if (ownerVerdict === true) this.#enqueueOwner(key, message, body);
+      if (ownerVerdict === true) this.#enqueueOwner(key, message, body, true);
       else this.#mentions.enqueue(message, body, () => this.#seen.release(key));
       return;
     }
-    this.#enqueueOwner(key, message, body);
+    this.#enqueueOwner(key, message, body, fromOwner);
   }
 
-  #enqueueOwner(key: string, message: LarkInboundMessage, body: InboundBody): void {
+  /** `ownerConfirmedAtEntry`：入口裁决时发送者是否已被核心确认为主人（不是指 owner.json 已存在）。 */
+  #enqueueOwner(key: string, message: LarkInboundMessage, body: InboundBody, ownerConfirmedAtEntry: boolean): void {
     this.#enqueue(async () => {
       try {
-        await this.#processMessage(message, body);
+        await this.#processMessage(message, body, ownerConfirmedAtEntry);
       } catch (error) {
         // 处理失败不算「已消费」：平台重推时还要能再进来。
         this.#seen.release(key);
@@ -298,7 +299,7 @@ export class InboundPipeline {
    * 完成标记在回答真正送达时补（bridge 的交付路径、独立模式的回合结束），
    * 唯一例外是提醒作答：只有**结算成功**时当场打，没答完（`unsettled`）不打。
    */
-  async #processMessage(message: LarkInboundMessage, body: InboundBody): Promise<void> {
+  async #processMessage(message: LarkInboundMessage, body: InboundBody, ownerConfirmedAtEntry: boolean): Promise<void> {
     if (this.#typing) await addReaction(this.#api, message.messageId, REACTION_ACK);
 
     const draft = await this.#toDraft(message, body);
@@ -318,6 +319,16 @@ export class InboundPipeline {
       await this.#fallback(message, draft);
     } else if (!result.accepted) {
       this.#logger.debug?.('消息未被核心接受', `${result.reason} ${result.detail ?? ''}`);
+    }
+    // 第一条私聊可能正是 /pair：入口判定时绑定还没建立，onOwner 不会触发。
+    // 核心接受（完成配对）后再问一次，把主人单聊映射补落盘，避免重载后主动交付找不到会话。
+    if (
+      result.accepted &&
+      !ownerConfirmedAtEntry &&
+      message.chatType === 'p2p' &&
+      this.#ownerVerdict(message.senderOpenId) === true
+    ) {
+      this.#onOwner?.(message.senderOpenId, message.chatId, message.chatType);
     }
   }
 
