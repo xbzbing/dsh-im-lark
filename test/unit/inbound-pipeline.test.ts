@@ -7,7 +7,7 @@ import { InboundPipeline } from '../../src/host/inbound-pipeline.ts';
 import type { LarkApi } from '../../src/host/lark/api.ts';
 import type { LarkChatMembersApi } from '../../src/host/lark/chat-members.ts';
 import type { LarkBridge } from '../../src/host/bridge.ts';
-import type { BridgeHandle, OwnerMessageDraft, SignalDraft, SignalEmitResult } from '../../src/host/protocol.ts';
+import type { AcceptResult, BridgeHandle, OwnerMessageDraft, SignalDraft, SignalEmitResult } from '../../src/host/protocol.ts';
 import { KnownGroupsStore } from '../../src/host/state/known-groups.ts';
 import { withTempDir } from './helpers/temp.ts';
 
@@ -22,6 +22,10 @@ interface SetupOptions {
   imageBytes?: Uint8Array;
   downloadFails?: boolean;
   isOwner?: (sender: string) => boolean | undefined;
+  onOwner?: (sender: string, chatId: string, chatType: 'p2p' | 'group') => void;
+  /** 模拟核心在 receive 返回前完成绑定（配对）等副作用。 */
+  onReceive?: () => void;
+  receiveResult?: () => AcceptResult;
   claimCard?: (action: { value: Record<string, unknown>; option?: unknown }) => boolean;
   claim?: (draft: OwnerMessageDraft) => 'settled' | 'unsettled' | undefined;
   reactionFails?: boolean;
@@ -86,7 +90,8 @@ function setup(options: SetupOptions = {}) {
     protocol: 'my-superagent/v1',
     async receive(message) {
       received.push(message);
-      return { accepted: true };
+      options.onReceive?.();
+      return options.receiveResult?.() ?? { accepted: true };
     },
     async answer(answer) {
       answers.push(answer as never);
@@ -119,6 +124,7 @@ function setup(options: SetupOptions = {}) {
     features: () => options.features ?? [],
     ...(options.mediaDir === undefined ? {} : { mediaDir: options.mediaDir }),
     ...(options.isOwner === undefined ? {} : { isOwner: options.isOwner }),
+    ...(options.onOwner === undefined ? {} : { onOwner: options.onOwner }),
     ...(options.claimCard === undefined ? {} : { claimCard: options.claimCard }),
     ...(options.claim === undefined ? {} : { claim: options.claim }),
     ...(options.botOpenId === undefined ? {} : { botOpenId: () => options.botOpenId }),
@@ -320,6 +326,101 @@ test('流水线：核心说发送者不是主人时，图片不下载但文字�
   assert.equal(received.length, 1);
   assert.equal(received[0]!.images, undefined);
   assert.match(received[0]!.text, /非主人消息/);
+});
+
+test('流水线：核心在 receive 中完成配对后补写主人映射', async () => {
+  let paired = false;
+  const mirrored: Array<{ sender: string; chatId: string; chatType: string }> = [];
+  const { pipeline } = setup({
+    features: ['owner-lookup'],
+    isOwner: () => paired,
+    onReceive: () => {
+      paired = true;
+    },
+    onOwner: (sender, chatId, chatType) => {
+      mirrored.push({ sender, chatId, chatType });
+    },
+  });
+  pipeline.handleMessage(messageEvent({ text: '/pair 123456', chatId: 'oc_dm' }));
+  await pipeline.drain();
+
+  assert.deepEqual(mirrored, [{ sender: 'ou_owner', chatId: 'oc_dm', chatType: 'p2p' }]);
+
+  // 配对后的下一条主人消息只在入口回调一次，不因补写逻辑重复触发。
+  pipeline.handleMessage(messageEvent({ text: '你好', chatId: 'oc_dm' }));
+  await pipeline.drain();
+  assert.equal(mirrored.length, 2);
+});
+
+test('流水线：核心未接受配对消息时不补写主人映射', async () => {
+  let paired = false;
+  const mirrored: Array<{ sender: string; chatId: string; chatType: string }> = [];
+  const { pipeline } = setup({
+    features: ['owner-lookup'],
+    isOwner: () => paired,
+    onReceive: () => {
+      paired = true;
+    },
+    receiveResult: () => ({ accepted: false, reason: 'invalid' }),
+    onOwner: (sender, chatId, chatType) => {
+      mirrored.push({ sender, chatId, chatType });
+    },
+  });
+  pipeline.handleMessage(messageEvent({ text: '/pair 000000', chatId: 'oc_dm' }));
+  await pipeline.drain();
+
+  assert.deepEqual(mirrored, []);
+});
+
+test('流水线：群消息不在 receive 后补写主人映射', async () => {
+  let paired = false;
+  const mirrored: Array<{ sender: string; chatId: string; chatType: string }> = [];
+  const { pipeline, received } = setup({
+    features: [],
+    botOpenId: 'ou_bot',
+    isOwner: () => paired,
+    onReceive: () => {
+      paired = true;
+    },
+    onOwner: (sender, chatId, chatType) => {
+      mirrored.push({ sender, chatId, chatType });
+    },
+  });
+  pipeline.handleMessage(messageEvent({
+    text: '群里说话',
+    chatType: 'group',
+    chatId: 'oc_group',
+    mentions: [BOT_MENTION],
+  }));
+  await pipeline.drain();
+
+  assert.equal(received.length, 1);
+  assert.deepEqual(mirrored, []);
+});
+
+test('流水线：receive 后主人判定抛错或无法判定时不补写也不崩', async () => {
+  for (const after of ['throw', 'undefined'] as const) {
+    let calls = 0;
+    const mirrored: Array<{ sender: string; chatId: string; chatType: string }> = [];
+    const { pipeline, received } = setup({
+      features: ['owner-lookup'],
+      isOwner: () => {
+        calls += 1;
+        // 入口判定、媒体准入、附件落盘判定共 3 次；receive 返回后才是第 4 次。
+        if (calls <= 3) return false;
+        if (after === 'throw') throw new Error('判定失败');
+        return undefined;
+      },
+      onOwner: (sender, chatId, chatType) => {
+        mirrored.push({ sender, chatId, chatType });
+      },
+    });
+    pipeline.handleMessage(messageEvent({ text: '你好', chatId: 'oc_dm' }));
+    await pipeline.drain();
+
+    assert.equal(received.length, 1, after);
+    assert.deepEqual(mirrored, [], after);
+  }
 });
 
 test('流水线：核心声明 owner-images 时下载并按 base64 上报', async () => {
